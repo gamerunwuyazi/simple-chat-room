@@ -97,15 +97,8 @@ const privateUnreadCount = computed(() => {
   return total;
 });
 
-// 好友申请数：私聊图标角标（不计入标题未读，标题只统计 unreadMessages）
-const friendRequestUnreadCount = computed(() => {
-  return Array.isArray(baseStore.receivedFriendRequests) ? baseStore.receivedFriendRequests.length : 0;
-});
-
-// 私聊图标角标 = 私信未读 + 好友申请数
-const privateBadgeCount = computed(() => privateUnreadCount.value + friendRequestUnreadCount.value);
-
-// 主聊天图标角标 = 主聊天室 + 群组 + 私信所有未读总和
+// 一级侧栏只保留「消息」图标作为总未读角标（汇总主聊天室 + 群组 + 私信）；
+// 群聊/私聊图标不显示红点，其未读只在对应页面打开后的二级侧栏会话列表展示。
 const totalUnreadCount = computed(() => {
   return unifiedUnreadCount.value + groupUnreadCount.value + privateUnreadCount.value;
 });
@@ -238,9 +231,8 @@ function saveCurrentPanelDraft() {
 
     <div class="menu-section">
         <ul class="menu-list">
-            <li :class="['menu-item', { active: activeMenuItem === 'group-chat', unread: groupUnreadCount > 0 }]" data-section="group-chat" data-label="群聊" @click="handleMenuClick('group-chat')">
+            <li :class="['menu-item', { active: activeMenuItem === 'group-chat' }]" data-section="group-chat" data-label="群聊" @click="handleMenuClick('group-chat')">
                 <div class="chat-avatar"><i class="fas fa-user-group"></i></div>
-                <span v-if="groupUnreadCount > 0" class="unread-dot">{{ groupUnreadCount > 99 ? '99+' : groupUnreadCount }}</span>
                 <span class="menu-label">群聊</span>
             </li>
         </ul>
@@ -248,9 +240,8 @@ function saveCurrentPanelDraft() {
 
     <div class="menu-section">
         <ul class="menu-list">
-            <li :class="['menu-item', { active: activeMenuItem === 'private-chat', unread: privateBadgeCount > 0 }]" data-section="private-chat" data-label="私聊" @click="handleMenuClick('private-chat')">
+            <li :class="['menu-item', { active: activeMenuItem === 'private-chat' }]" data-section="private-chat" data-label="私聊" @click="handleMenuClick('private-chat')">
                 <div class="chat-avatar"><i class="fas fa-user" style="font-size: 22px;"></i></div>
-                <span v-if="privateBadgeCount > 0" class="unread-dot">{{ privateBadgeCount > 99 ? '99+' : privateBadgeCount }}</span>
                 <span class="menu-label">私聊</span>
             </li>
         </ul>
@@ -306,52 +297,53 @@ function saveCurrentPanelDraft() {
   max-width: 64px;
 }
 
-/* 菜单项改为正方形按钮：图标居中，文字改为 hover 浮出提示 */
-.menu-item {
-  flex-direction: row;
-  justify-content: center;
-  align-items: center;
+/* 头像框跟随收窄：全局 #userAvatar 是 60px+2px 边框=64px，正好撑满侧栏边缘显得凸出；
+   缩到 44px 让四周留白（img 为 width:100% 会自适应，首字母同步缩小） */
+#sidebar #userAvatar {
   width: 44px;
   height: 44px;
-  padding: 0;
-  margin: 6px auto;
-  gap: 0;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+#sidebar .user-initials {
+  font-size: 18px;
+}
+
+#sidebar .user-profile {
+  margin-top: 10px;
+}
+
+/* 菜单项：收窄后仍保持图标在上、小字常显在下（竖向排列的紧凑按钮） */
+.menu-item {
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 3px 0;
+  margin: 4px auto;
+  gap: 2px;
+  box-sizing: border-box;
 }
 
 .menu-label {
-  display: none;
-}
-
-/* hover 浮出文字提示（替代原本常显的小字标签） */
-.menu-item::after {
-  content: attr(data-label);
-  position: absolute;
-  left: calc(100% + 10px);
-  top: 50%;
-  transform: translateY(-50%);
-  background: #1e293b;
-  color: #fff;
-  font-size: 12px;
-  line-height: 1;
-  padding: 6px 9px;
-  border-radius: 6px;
+  display: block;
+  font-size: 11px;
+  line-height: 1.1;
   white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-  z-index: 3000;
+  text-align: center;
 }
 
-.menu-item:hover::after {
-  opacity: 1;
+body.dark-mode .menu-label {
+  color: #8b949e;
 }
 
-body.dark-mode .menu-item::after {
-  background: #30363d;
-  color: #c9d1d9;
+body.dark-mode .menu-item.active .menu-label {
+  color: #fff;
 }
 
-/* 图标适配方形按钮：固定小方框居中 */
+/* 图标适配紧凑按钮：固定小方框居中 */
 .chat-avatar {
   position: relative;
   width: 24px;
@@ -379,17 +371,17 @@ body.dark-mode .menu-item::after {
 
 #sidebar .menu-item .unread-dot {
   position: absolute;
-  top: 4px;
-  right: 5px;
-  min-width: 10px;
-  height: 10px;
-  padding: 0 2px;
-  border-radius: 5px;
+  top: 2px;
+  right: 3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
   background: #ef4444;
   color: #fff;
-  font-size: 8px;
+  font-size: 10px;
   font-weight: 600;
-  line-height: 10px;
+  line-height: 14px;
   text-align: center;
   border: 1px solid var(--fp-surface, #ffffff);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
