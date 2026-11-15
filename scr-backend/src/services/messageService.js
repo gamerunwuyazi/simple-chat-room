@@ -498,7 +498,9 @@ export async function getOfflineMessages(req, res) {
     }
     
     const privateLimit = messageConfig.offlineLimits.private;
+    // 文件传输助手（自聊）：第三段 UNION ALL 补上 sender_id = receiver_id = 自己的会话
     const [privateMessages] = await pool.query(`
+      SELECT * FROM (
       SELECT
         p.id,
         p.sender_id as senderId,
@@ -522,9 +524,28 @@ export async function getOfflineMessages(req, res) {
         )
         AND p.timestamp >= ?
         AND p.id > ?
-      ORDER BY p.timestamp DESC, p.id DESC
+      UNION ALL
+      SELECT
+        p.id,
+        p.sender_id as senderId,
+        p.receiver_id as receiverId,
+        p.content,
+        p.at_userid as atUserid,
+        p.message_type as messageType,
+        p.is_read as isRead,
+        p.timestamp,
+        'private' as type,
+        u.nickname,
+        u.avatar_url as avatarUrl
+      FROM scr_private_messages p
+      JOIN scr_users u ON p.sender_id = u.id
+      WHERE p.sender_id = ? AND p.receiver_id = ?
+        AND p.timestamp >= ?
+        AND p.id > ?
+      ) t
+      ORDER BY t.timestamp DESC, t.id DESC
       LIMIT ?
-    `, [userId, userId, userId, userId, userId, userId, threeMonthsAgo, privateMinId, privateLimit]);
+    `, [userId, userId, userId, userId, userId, userId, threeMonthsAgo, privateMinId, userId, userId, threeMonthsAgo, privateMinId, privateLimit]);
 
     const processRecallMessage = (msg) => {
       if (msg.messageType === 101) {
@@ -702,13 +723,17 @@ export async function browseMessages(req, res) {
       if (isNaN(peerId) || peerId <= 0) {
         return res.status(400).json({ status: 'error', message: '参数错误：缺少 peerId' });
       }
+      // 文件传输助手（自聊会话）：peerId === userId 时放行，不做好友校验
+      const isSelfChat = peerId === userId;
       // 只能浏览自己与该好友（好友关系 status=1）之间的私信，沿用离线消息的权限口径
-      const [friendRows] = await pool.execute(
-        'SELECT id FROM scr_friends WHERE user_id = ? AND friend_id = ? AND status = 1',
-        [userId, peerId]
-      );
-      if (friendRows.length === 0) {
-        return res.status(403).json({ status: 'error', message: '只能查看自己与好友的私信' });
+      if (!isSelfChat) {
+        const [friendRows] = await pool.execute(
+          'SELECT id FROM scr_friends WHERE user_id = ? AND friend_id = ? AND status = 1',
+          [userId, peerId]
+        );
+        if (friendRows.length === 0) {
+          return res.status(403).json({ status: 'error', message: '只能查看自己与好友的私信' });
+        }
       }
     }
 

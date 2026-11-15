@@ -195,15 +195,19 @@ async function initializeDatabase() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    // 多设备登录：同一 user 允许 mobile / desktop 各一条会话（同类型顶号，异类型并存），
+    // 唯一约束从 user_id 改为 (user_id, device_type)
     await pool.execute(`
       CREATE TABLE IF NOT EXISTS scr_sessions (
         id INT AUTO_INCREMENT PRIMARY KEY,
-        user_id INT NOT NULL UNIQUE,
+        user_id INT NOT NULL,
+        device_type VARCHAR(16) NOT NULL DEFAULT 'desktop' COMMENT '设备类型: mobile/desktop',
         refresh_token VARCHAR(255) NOT NULL,
         refresh_expires DATETIME NOT NULL,
         last_active DATETIME NOT NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (user_id) REFERENCES scr_users(id) ON DELETE CASCADE,
+        UNIQUE KEY unique_session_user_device (user_id, device_type),
         INDEX idx_scr_sessions_refresh_token (refresh_token),
         INDEX idx_scr_sessions_user_id (user_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -473,6 +477,50 @@ async function initializeDatabase() {
         INDEX idx_backup_expires (expires_at),
         INDEX idx_backup_user_exp (user_id, expires_at),
         INDEX idx_backup_user_fav (user_id, favorite_id),
+        FOREIGN KEY (user_id) REFERENCES scr_users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    // 论坛（动态）三张表：冗余计数列在事务内维护，列表页零聚合查询
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS scr_forum_posts (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT NOT NULL,
+        content TEXT NOT NULL COMMENT '动态正文（纯文本或受限HTML由后端清洗）',
+        images JSON DEFAULT NULL COMMENT '图片url数组，最多9张',
+        like_count INT NOT NULL DEFAULT 0 COMMENT '点赞数（事务内维护）',
+        comment_count INT NOT NULL DEFAULT 0,
+        deleted_at DATETIME DEFAULT NULL,
+        created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_post_created (created_at DESC),
+        INDEX idx_post_user (user_id, created_at DESC),
+        FOREIGN KEY (user_id) REFERENCES scr_users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS scr_forum_comments (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        post_id INT NOT NULL,
+        user_id INT NOT NULL,
+        content VARCHAR(1000) NOT NULL,
+        reply_to_comment_id INT DEFAULT NULL COMMENT '楼中楼回复目标评论',
+        deleted_at DATETIME DEFAULT NULL,
+        created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_comment_post (post_id, created_at),
+        FOREIGN KEY (post_id) REFERENCES scr_forum_posts(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES scr_users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS scr_forum_likes (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        post_id INT NOT NULL,
+        user_id INT NOT NULL,
+        created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY unique_post_like (post_id, user_id),
+        FOREIGN KEY (post_id) REFERENCES scr_forum_posts(id) ON DELETE CASCADE,
         FOREIGN KEY (user_id) REFERENCES scr_users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);

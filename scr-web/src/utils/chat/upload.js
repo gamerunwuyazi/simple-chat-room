@@ -13,6 +13,7 @@ import {
 import { loadMessages } from './websocket.js';
 import { refreshTokenWithQueue } from './tokenManager.js';
 import { logout } from './ui.js';
+import { sendTracked } from './messageStatus.js';
 import { uploadAvatar } from '@/api/upload.js';
 import { useInputStore } from '@/stores/inputStore.js';
 
@@ -293,8 +294,10 @@ function uploadPrivateImage(file) {
   if (!privateChatUserId) return;
 
   const friendsList = friendStore?.friendsList || [];
+  // 文件传输助手（自己发给自己）不需要好友关系
+  const isSelf = String(privateChatUserId) === String(user.id);
   const isFriend = friendsList.some(friend => String(friend.id) === String(privateChatUserId));
-  if (!isFriend) {
+  if (!isSelf && !isFriend) {
     showError('您与该用户不是好友，无法发送私信');
     return;
   }
@@ -320,10 +323,14 @@ function uploadPrivateImage(file) {
         messageType: 1
       };
 
-      const chatSocket = getChatSocket();
-      if (chatSocket) {
-        chatSocket.emit('send-private-message', messageData);
-      }
+      // 走发送状态气泡（带头像的 pending/failed），与文本发送一致
+      sendTracked({
+        scope: 'private',
+        targetId: privateChatUserId,
+        payload: messageData,
+        content: '[图片]',
+        messageType: 1
+      });
     },
     () => showError('上传失败')
   );
@@ -344,8 +351,10 @@ function uploadPrivateFile(file) {
   if (!privateChatUserId) return;
 
   const friendsList = friendStore?.friendsList || [];
+  // 文件传输助手（自己发给自己）不需要好友关系
+  const isSelf = String(privateChatUserId) === String(user.id);
   const isFriend = friendsList.some(friend => String(friend.id) === String(privateChatUserId));
-  if (!isFriend) {
+  if (!isSelf && !isFriend) {
     showError('您与该用户不是好友，无法发送私信');
     return;
   }
@@ -371,10 +380,14 @@ function uploadPrivateFile(file) {
         messageType: 2
       };
 
-      const chatSocket = getChatSocket();
-      if (chatSocket) {
-        chatSocket.emit('send-private-message', messageData);
-      }
+      // 走发送状态气泡（带头像的 pending/failed），与文本发送一致
+      sendTracked({
+        scope: 'private',
+        targetId: privateChatUserId,
+        payload: messageData,
+        content: '[文件]',
+        messageType: 2
+      });
     },
     () => showError('上传失败')
   );
@@ -438,8 +451,10 @@ function uploadPrivateVideo(file) {
   if (!privateChatUserId) return;
 
   const friendsList = friendStore?.friendsList || [];
+  // 文件传输助手（自己发给自己）不需要好友关系
+  const isSelf = String(privateChatUserId) === String(user.id);
   const isFriend = friendsList.some(friend => String(friend.id) === String(privateChatUserId));
-  if (!isFriend) {
+  if (!isSelf && !isFriend) {
     showError('您与该用户不是好友，无法发送私信');
     return;
   }
@@ -462,13 +477,17 @@ function uploadPrivateVideo(file) {
         content: JSON.stringify({ url: data.url, name: file.name, size: file.size }),
         receiverId: Number(privateChatUserId),
         sessionToken: token,
-        messageType: 2
+        messageType: 6
       };
 
-      const chatSocket = getChatSocket();
-      if (chatSocket) {
-        chatSocket.emit('send-private-message', messageData);
-      }
+      // 走发送状态气泡（带头像的 pending/failed），与文本发送一致
+      sendTracked({
+        scope: 'private',
+        targetId: privateChatUserId,
+        payload: messageData,
+        content: '[视频]',
+        messageType: 6
+      });
     },
     () => showError('上传失败')
   );

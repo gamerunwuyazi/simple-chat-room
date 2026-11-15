@@ -60,11 +60,16 @@
       <div class="mobile-tab" :class="{ active: currentTab === 'group' }" @click="switchTab('group')">
         <span class="mobile-tab-icon"><i class="fas fa-user-group tab-icon-img"></i></span>
         <span class="mobile-tab-label">群组</span>
+        <span v-if="groupUnread" class="mobile-tab-badge">{{ groupUnread > 99 ? '99+' : groupUnread }}</span>
       </div>
       <div class="mobile-tab" :class="{ active: currentTab === 'private' }" @click="switchTab('private')">
         <span class="mobile-tab-icon"><i class="fas fa-user tab-icon-img"></i></span>
         <span class="mobile-tab-label">私信</span>
-        <span v-if="friendRequestUnread" class="mobile-tab-badge">{{ friendRequestUnread > 99 ? '99+' : friendRequestUnread }}</span>
+        <span v-if="privateUnread || friendRequestUnread" class="mobile-tab-badge">{{ (privateUnread + friendRequestUnread) > 99 ? '99+' : (privateUnread + friendRequestUnread) }}</span>
+      </div>
+      <div class="mobile-tab" :class="{ active: currentTab === 'forum' }" @click="switchTab('forum')">
+        <span class="mobile-tab-icon"><i class="fas fa-rectangle-list tab-icon-img"></i></span>
+        <span class="mobile-tab-label">论坛</span>
       </div>
       <div class="mobile-tab" :class="{ active: currentTab === 'favorites' }" @click="switchTab('favorites')">
         <span class="mobile-tab-icon"><i class="fas fa-box tab-icon-img"></i></span>
@@ -121,6 +126,7 @@ const currentTab = computed(() => {
   if (path === '/chat' || path === '/chat/') return 'unified';
   if (path.startsWith('/chat/group')) return 'group';
   if (path.startsWith('/chat/private')) return 'private';
+  if (path.startsWith('/chat/forum')) return 'forum';
   if (path.startsWith('/chat/favorites')) return 'favorites';
   if (path.startsWith('/chat/settings')) return 'settings';
   return 'unified';
@@ -133,6 +139,7 @@ const isInChat = computed(() => {
   if (currentTab.value === 'private') return !!sessionStore.currentPrivateChatUserId;
   if (currentTab.value === 'settings') return showSettingsDetail.value;
   if (currentTab.value === 'favorites') return true;
+  if (currentTab.value === 'forum') return true;
   return false;
 });
 
@@ -152,6 +159,9 @@ const chatTitle = computed(() => {
   }
   if (currentTab.value === 'favorites') {
     return '收藏';
+  }
+  if (currentTab.value === 'forum') {
+    return '论坛';
   }
   return '聊天';
 });
@@ -225,6 +235,7 @@ function switchTab(tab) {
     public: '/chat',
     group: '/chat/group',
     private: '/chat/private',
+    forum: '/chat/forum',
     favorites: '/chat/favorites',
     settings: '/chat/settings'
   };

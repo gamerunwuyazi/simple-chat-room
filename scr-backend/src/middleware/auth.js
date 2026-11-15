@@ -167,24 +167,27 @@ async function validateUserSession(userId, token) {
   // 由上层返回 503 而非误判"会话无效"(401)
   return safeRedisExecute(async (client) => {
     const userIdNum = parseInt(userId);
-    const tokenKey = `scr:token:${userIdNum}`;
-    const sessionToken = await client.get(tokenKey);
+    // 多设备：desktop 沿用旧键，mobile 独立键，一次 pipeline 校验两种设备令牌
+    const keys = [`scr:token:${userIdNum}`, `scr:token:${userIdNum}:mobile`];
+    const tokens = await client.multi().get(keys[0]).get(keys[1]).exec();
 
-    if (!sessionToken) {
-      return false;
+    for (const sessionToken of tokens) {
+      if (sessionToken && sessionToken === token) {
+        return true;
+      }
     }
 
-    if (sessionToken !== token) {
-      return false;
-    }
-
-    return true;
+    return false;
   }, false, { strict: true });
 }
 
 async function getUserSession(userId) {
   return safeRedisExecute(async (client) => {
-    const token = await client.get(`scr:token:${userId}`);
+    const tokens = await client.multi()
+      .get(`scr:token:${userId}`)
+      .get(`scr:token:${userId}:mobile`)
+      .exec();
+    const token = tokens.find((t) => !!t) || null;
     return token ? { token } : null;
   }, null, { strict: true });
 }

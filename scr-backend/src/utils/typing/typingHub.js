@@ -57,10 +57,17 @@ export function createTypingHub({ io, redisClient }) {
     const now = Date.now();
     const gap = now - state.lastAt;
 
+    // 防御性回收：超过 1 小时没活动且无 pending 的条目没有保留价值，
+    // 长期运行的进程会因「房间|用户」组合不断累积而缓慢增长。
+    if (state.lastAt > 0 && now - state.lastAt > 3600_000 && !state.pending && !state.timer) {
+      roomState.delete(key);
+    }
+
     if (gap >= COALESCE_MS) {
       state.lastAt = now;
       state.pending = null;
-      roomState.set(key, state);
+      // 闲置超过 1 小时的旧 state 直接替换为新对象，避免引用链拖住旧 payload
+      roomState.set(key, gap > 3600_000 ? { lastAt: now, pending: null, timer: null } : state);
       emitToLocalRoom(room, payload, excludeSocketId);
       return;
     }
@@ -95,13 +102,21 @@ export function createTypingHub({ io, redisClient }) {
         if (!msg || !msg.payload) return;
 
         const suffix = String(channel).slice(CHANNEL_PREFIX.length);
-        const room = suffix.startsWith('group:') ? `group_${suffix.slice(6)}` : `user_${suffix.slice(5)}`;
+        let room;
+        if (suffix.startsWith('group:')) {
+          room = `group_${suffix.slice(6)}`;
+        } else if (suffix.startsWith('public:')) {
+          // 主聊天室 typing：公共房间 authenticated_users
+          room = 'authenticated_users';
+        } else {
+          room = `user_${suffix.slice(5)}`;
+        }
         scheduleDelivery(room, msg.payload, msg.senderSocketId);
       };
 
-      // 分片订阅：group 与 user 两类通道
-      await sub.pSubscribe([`${CHANNEL_PREFIX}group:*`, `${CHANNEL_PREFIX}user:*`], listener);
-      console.log('✅ typing 分片订阅已启动 (scr:typing:group:* / scr:typing:user:*)');
+      // 分片订阅：group / user / public 三类通道
+      await sub.pSubscribe([`${CHANNEL_PREFIX}group:*`, `${CHANNEL_PREFIX}user:*`, `${CHANNEL_PREFIX}public:*`], listener);
+      console.log('✅ typing 分片订阅已启动 (scr:typing:group:* / scr:typing:user:* / scr:typing:public:*)');
     } catch (err) {
       console.error('❌ typing 订阅启动失败:', err.message);
     }
@@ -119,6 +134,7 @@ export function createTypingHub({ io, redisClient }) {
     };
     if (scope === 'group') payload.groupId = Number(groupId);
     if (scope === 'private') payload.toUserId = Number(toUserId);
+    // scope=public 无目标 id，主聊天室全体一个房间
 
     let serialized = JSON.stringify(payload);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_PAYLOAD_BYTES) {
@@ -128,7 +144,9 @@ export function createTypingHub({ io, redisClient }) {
 
     const channel = scope === 'group'
       ? `${CHANNEL_PREFIX}group:${groupId}`
-      : `${CHANNEL_PREFIX}user:${toUserId}`;
+      : (scope === 'public'
+        ? `${CHANNEL_PREFIX}public:global`
+        : `${CHANNEL_PREFIX}user:${toUserId}`);
 
     try {
       await redisClient.publish(channel, JSON.stringify({ payload, senderSocketId: senderSocketId || null }));

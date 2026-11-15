@@ -29,6 +29,9 @@ export function registerUserHandlers(socket, io, { pool, addOnlineUser, removeOn
       const user = users[0];
       const { nickname, avatarUrl, gender } = user;
       
+      // 设备类型：mobile / desktop（缺省 desktop，向后兼容旧客户端）
+      const deviceType = userData.deviceType === 'mobile' ? 'mobile' : 'desktop';
+
       // 加入用户自己的房间，用于接收私人和群组通知
       socket.join(`user_${userId}`);
       
@@ -69,24 +72,25 @@ export function registerUserHandlers(socket, io, { pool, addOnlineUser, removeOn
         socket.join(`ip_${processedIP}`);
       }
       
-      // 检查用户是否已经在线，如果在线则移除旧连接
+      // 同类型设备顶号：仅移除同 deviceType 的旧在线记录（异类型设备并存，互不影响）
       const allOnlineUsers = await getAllOnlineUsers();
       let isExistingUser = false;
       for (const onlineUser of allOnlineUsers) {
-        if (String(onlineUser.id) === String(userId)) {
+        if (String(onlineUser.id) === String(userId)
+          && (onlineUser.deviceType === 'mobile' ? 'mobile' : 'desktop') === deviceType) {
           await removeOnlineUser(onlineUser.socketId);
           isExistingUser = true;
-          break;
         }
       }
-  
-      // 存储用户信息（使用数据库中的真实信息）
+
+      // 存储用户信息（使用数据库中的真实信息），deviceType 供多设备顶号/下线判定使用
       await addOnlineUser(socket.id, {
         id: userId,
         nickname: nickname,
         socketId: socket.id,
         avatarUrl: avatarUrl,
-        gender: gender
+        gender: gender,
+        deviceType: deviceType
       });
   
       // 将用户添加到已认证集合和房间，只有发送过 user-joined 的用户才能收到主聊天室消息
@@ -173,22 +177,29 @@ export function registerUserHandlers(socket, io, { pool, addOnlineUser, removeOn
     if (user) {
       await removeOnlineUser(socket.id);
 
-      // 更新用户最后上线时间（即下线时间）
-      try {
-        await pool.execute(
-          'UPDATE scr_users SET last_online = NOW() WHERE id = ?',
-          [user.id]
-        );
-      } catch (err) {
-        console.error('更新用户最后上线时间失败:', err.message);
-      }
+      // 多设备：仅当该用户没有任何其他在线设备时，才更新最后在线时间并广播下线
+      const remaining = (await getAllOnlineUsers()).some(
+        (u) => String(u.id) === String(user.id)
+      );
 
-      // 集体广播该用户的下线事件（含用户信息），不再广播全量用户列表
-      broadcastProducer?.enqueue('authenticated_users', SocketEvents.USER_OFFLINE, {
-        id: user.id,
-        nickname: user.nickname,
-        avatarUrl: user.avatarUrl
-      });
+      if (!remaining) {
+        // 更新用户最后上线时间（即下线时间）
+        try {
+          await pool.execute(
+            'UPDATE scr_users SET last_online = NOW() WHERE id = ?',
+            [user.id]
+          );
+        } catch (err) {
+          console.error('更新用户最后上线时间失败:', err.message);
+        }
+
+        // 集体广播该用户的下线事件（含用户信息），不再广播全量用户列表
+        broadcastProducer?.enqueue('authenticated_users', SocketEvents.USER_OFFLINE, {
+          id: user.id,
+          nickname: user.nickname,
+          avatarUrl: user.avatarUrl
+        });
+      }
     }
   });
 

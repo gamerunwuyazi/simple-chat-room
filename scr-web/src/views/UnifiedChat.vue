@@ -30,6 +30,8 @@
           :message-type="item.messageType"
           :status="item.status"
           :error="item.error"
+          :avatar-url="pendingAvatarUrl"
+          :nickname="pendingNickname"
           @retry="handlePendingRetry(item.clientMsgId)"
         />
       </template>
@@ -42,6 +44,13 @@
     <TypingIndicator :names="typingNames" />
     <div class="input-area">
       <QuotedMessagePreview v-if="inputStore.quotedMessage" :quoted-message="inputStore.quotedMessage" @close="inputStore.clearQuotedMessage()" />
+      <ImageStagingBar
+        v-if="stagedImages.length > 0"
+        :images="stagedImages"
+        @remove="removeStagedImage"
+        @retry="retryStagedImage"
+        @preview="previewStagedImage"
+      />
       <div class="input-container" id="mainInputContainer" 
         @drop="handleDrop"
         @dragover="handleDragOver"
@@ -91,7 +100,8 @@
         </div>
       </div>
       <div class="input-buttons" id="mainInputButtons">
-        <button id="sendButton" @click="handleSendMessage">发送</button>
+        <button id="sendButton" :disabled="isRecording || isSendingStaged" @click="handleSendMessage">发送</button>
+        <VoiceRecorder ref="voiceRecorderRef" scope="group" :target-id="activeGroupId" hide-mic @recording-change="onRecordingChange" />
         <button id="moreButton" class="more-button" title="更多功能" @click="toggleMoreFunctions">
           <i class="fas fa-ellipsis" aria-hidden="true"></i> <span class="button-text">更多</span>
         </button>
@@ -114,6 +124,9 @@
         </button>
         <button id="videoUploadButton" title="上传视频" @click="handleVideoUploadClick">
           <i class="fas fa-video"></i> <span class="button-text">发送视频</span>
+        </button>
+        <button id="mainSendVoiceButton" title="发送语音" @click="startVoiceRecording">
+          <i class="fas fa-microphone"></i> <span class="button-text">发送语音</span>
         </button>
         <button id="sendGroupCardButton" title="发送群名片" @click="handleSendGroupCard">
           <i class="fas fa-address-card"></i> <span class="button-text">发送群名片</span>
@@ -281,8 +294,7 @@ import { useGroupStore } from "@/stores/groupStore";
 import { useFriendStore } from "@/stores/friendStore";
 import { useUnreadStore } from "@/stores/unreadStore";
 import { useSessionStore } from "@/stores/sessionStore";
-import { 
-  uploadImage,
+import {
   uploadFile,
   uploadVideo,
   initializeScrollLoading,
@@ -291,7 +303,7 @@ import {
   resetLoadingState,
   updateUnreadCountsDisplay
 } from "@/utils/chat";
-import { clearContentEditable } from "@/utils/chat/message.js";
+import { clearContentEditable, uploadChatFile, sendImageMessage } from "@/utils/chat/message.js";
 import { useMessageHighlight } from "@/composables/useMessageHighlight";
 import { useSearchNavigation } from "@/composables/useSearchNavigation";
 import { useMessageBrowse } from "@/composables/useMessageBrowse";
@@ -299,6 +311,8 @@ import SearchMessageModal from "@/components/SearchMessageModal.vue";
 import EmojiPanel from "@/components/EmojiPanel.vue";
 import PendingBubble from "@/components/MessageStatus/PendingBubble.vue";
 import TypingIndicator from "@/components/MessageStatus/TypingIndicator.vue";
+import ImageStagingBar from "@/components/ChatImageStaging.vue";
+import VoiceRecorder from "@/components/VoiceRecorder.vue";
 import { useMessageStatusStore } from "@/stores/messageStatusStore";
 import { useTypingStore } from "@/stores/typingStore";
 import { notifyTyping, stopTyping, typingSetting } from "@/utils/chat/typing.js";
@@ -307,6 +321,7 @@ import GroupChat from "@/views/GroupChat.vue";
 import PrivateChat from "@/views/PrivateChat.vue";
 import CreateVoteModal from "@/components/GroupFeature/CreateVoteModal.vue";
 import { useGroupFeatureStore } from "@/stores/groupFeatureStore";
+import { useModalStore } from "@/stores/modalStore";
 import { onSocket } from '@/utils/chat/websocket.js';
 import toast from "@/utils/toast";
 
@@ -315,6 +330,7 @@ const userStore = useUserStore();
 const unifiedStore = useUnifiedStore();
 const inputStore = useInputStore();
 const draftStore = useDraftStore();
+const modalStore = useModalStore();
 const { scrollAndHighlight } = useMessageHighlight();
 const { currentSearchIndex, navigateToNextSearchResult: navNext, navigateToPrevSearchResult: navPrev } = useSearchNavigation();
 
@@ -357,11 +373,107 @@ watch(renderedMessageIds, (ids) => {
 const typingNames = computed(() => {
   // 设置页关掉「显示自己正在输入」后，也不再显示别人的输入提示
   if (!typingSetting.value) return [];
-  return activeGroupId.value ? typingStore.list('group', activeGroupId.value, baseStore.currentUser?.id) : [];
+  return activeGroupId.value
+    ? typingStore.list('group', activeGroupId.value, baseStore.currentUser?.id)
+    : typingStore.list('public', 'global', baseStore.currentUser?.id);
 });
+
+// 当前输入面板对应的 typing scope：群面板=group，主聊天室=public
+const typingTarget = computed(() => (
+  activeGroupId.value ? ['group', activeGroupId.value] : ['public', 'global']
+));
 
 function handlePendingRetry(clientMsgId) {
   resendMessage(clientMsgId);
+}
+
+// ---------------------------------------------------------------- 图片暂存与语音录制
+const stagedImages = ref([]);
+const isRecording = ref(false);
+const isSendingStaged = ref(false);
+const STAGED_IMAGE_LIMIT = 9;
+let stagedImageSeed = 0;
+
+const pendingAvatarUrl = computed(() => {
+  const user = baseStore.currentUser;
+  const url = user?.avatarUrl || user?.avatar_url || '';
+  if (!url || /\.svg/i.test(url)) return '';
+  return url.startsWith('http') ? url : `${baseStore.SERVER_URL}${url}`;
+});
+
+const pendingNickname = computed(() => baseStore.currentUser?.nickname || '');
+
+function onRecordingChange(value) {
+  isRecording.value = value;
+}
+
+function addStagedImages(files) {
+  for (const file of files) {
+    if (!file || !file.type || !file.type.startsWith('image/')) continue;
+    if (stagedImages.value.length >= STAGED_IMAGE_LIMIT) {
+      toast.warning('一次最多暂存 9 张图片', 2000);
+      break;
+    }
+    stagedImages.value.push({
+      id: ++stagedImageSeed,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      url: null,
+      status: 'pending',
+      progress: 0,
+      error: ''
+    });
+  }
+}
+
+function removeStagedImage(img) {
+  const idx = stagedImages.value.indexOf(img);
+  if (idx !== -1) stagedImages.value.splice(idx, 1);
+  if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+}
+
+function previewStagedImage(img) {
+  const url = img.url
+    ? (img.url.startsWith('http') ? img.url : `${baseStore.SERVER_URL}${img.url}`)
+    : img.previewUrl;
+  if (url) modalStore.openModal('imagePreview', url);
+}
+
+async function retryStagedImage(img) {
+  if (isSendingStaged.value) return;
+  img.status = 'pending';
+  img.error = '';
+  await sendStagedImages();
+}
+
+async function sendStagedImages() {
+  isSendingStaged.value = true;
+  try {
+    for (const img of stagedImages.value) {
+      if (img.status === 'sent' || img.status === 'error') continue;
+      img.status = 'uploading';
+      img.progress = 0;
+      try {
+        const data = await uploadChatFile(img.file, (p) => { img.progress = p; });
+        img.url = data.url;
+        img.status = 'sent';
+        sendImageMessage({ scope: 'group', targetId: activeGroupId.value, url: data.url, filename: img.file.name });
+      } catch (e) {
+        img.status = 'error';
+        img.error = e?.message || '上传失败';
+      }
+    }
+    // 图片全部处理完（失败单张跳过并标红保留）后，再把输入框文字一起发出；文字为空则只发图
+    const text = messageInputRef.value?.textContent?.trim();
+    if (text) {
+      sendMessage();
+      stopTyping(...typingTarget.value);
+    }
+    stagedImages.value = stagedImages.value.filter((img) => img.status === 'error');
+  } finally {
+    isSendingStaged.value = false;
+    scrollToBottom();
+  }
 }
 
 const messageInputRef = ref(null);
@@ -645,6 +757,7 @@ function bindOneTimeUnifiedUnreadClear() {
 
 const showMarkdownToolbar = ref(false);
 const showMoreFunctions = ref(false);
+const voiceRecorderRef = ref(null);
 const showAtPicker = ref(false);
 const atPickerPosition = ref({ top: 0, left: 0 });
 const atSuggestions = ref([]);
@@ -680,6 +793,12 @@ function toggleMarkdownToolbar() {
 
 function toggleMoreFunctions() {
   showMoreFunctions.value = !showMoreFunctions.value;
+}
+
+// 「更多」面板的语音入口：收起面板并打开录音（录音/取消/发送逻辑在 VoiceRecorder 内不变）
+function startVoiceRecording() {
+  showMoreFunctions.value = false;
+  voiceRecorderRef.value?.start();
 }
 
 // ---------------------------------------------------------------- 公共聊天室投票
@@ -761,11 +880,11 @@ function handleMessageInput() {
       input.innerHTML = '';
       showAtPicker.value = false;
       inputStore.mainMessageInput = '';
-      stopTyping('group', activeGroupId.value);
+      stopTyping(...typingTarget.value);
       return;
     }
 
-    notifyTyping('group', activeGroupId.value);
+    notifyTyping(...typingTarget.value);
     
     inputStore.mainMessageInput = input.innerHTML;
     
@@ -925,8 +1044,13 @@ function handleMessageInputKeydown(e) {
 }
 
 function handleSendMessage() {
+  if (isRecording.value || isSendingStaged.value) return;
+  if (stagedImages.value.length > 0) {
+    sendStagedImages();
+    return;
+  }
   sendMessage();
-  stopTyping('group', activeGroupId.value);
+  stopTyping(...typingTarget.value);
   scrollToBottom();
 }
 
@@ -1083,7 +1207,7 @@ function handlePaste(e) {
       e.preventDefault();
       const file = item.getAsFile();
       if (file) {
-        uploadImage(file);
+        addStagedImages([file]);
       }
       hasImageOrFile = true;
       break;
@@ -1137,7 +1261,7 @@ function handleDrop(e) {
   if (files && files.length > 0) {
     for (const file of files) {
       if (file.type.startsWith('image/')) {
-        uploadImage(file);
+        addStagedImages([file]);
       } else {
         uploadFile(file);
       }
@@ -1152,7 +1276,7 @@ function handleDrop(e) {
         const file = item.getAsFile();
         if (file) {
           if (file.type.startsWith('image/')) {
-            uploadImage(file);
+            addStagedImages([file]);
           } else {
             uploadFile(file);
           }
@@ -1193,7 +1317,7 @@ function handleFileUploadClick() {
 function handleImageUpload(e) {
   const file = e.target.files[0];
   if (file) {
-    uploadImage(file);
+    addStagedImages([file]);
   }
   showImageInput.value = false;
   if (imageInputRef.value) {

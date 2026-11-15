@@ -115,10 +115,12 @@ export function stopTyping(scope, targetId) {
 /** 收到 typing-update，交给 store 做 5s 本地超时 */
 export function handleTypingUpdate(payload) {
   if (!payload) return;
-  const scope = payload.scope === 'private' ? 'private' : 'group';
+  const scope = payload.scope === 'private'
+    ? 'private'
+    : (payload.scope === 'public' ? 'public' : 'group');
   const targetId = scope === 'group'
     ? (payload.groupId ?? payload.targetId ?? null)
-    : (payload.toUserId ?? payload.userId ?? null);
+    : (scope === 'public' ? 'global' : (payload.toUserId ?? payload.userId ?? null));
   const baseStore = useBaseStore();
   const selfId = baseStore.currentUser?.id;
   if (selfId && String(payload.userId) === String(selfId)) return;

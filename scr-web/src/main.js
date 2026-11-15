@@ -66,6 +66,14 @@ const router = createRouter({
                     }
                 },
                 {
+                    path: 'forum',
+                    name: 'forum',
+                    components: {
+                        default: () => import('./views/Forum.vue'),
+                        sidebar: () => import('./components/forum/ForumSidebar.vue')
+                    }
+                },
+                {
                     path: 'favorites',
                     name: 'favorites',
                     components: {

@@ -67,6 +67,7 @@ export function setupRoutes(app, io, broadcastProducer) {
             const isSameBannedUser = userId !== undefined && String(user.id) === String(userId);
             if (!isSameBannedUser) {
               await redisClient.del(`scr:token:${user.id}`);
+              await redisClient.del(`scr:token:${user.id}:mobile`);
             }
 
             try {
@@ -114,8 +115,9 @@ export function setupRoutes(app, io, broadcastProducer) {
           );
         }
 
-        // 封禁即注销该用户的登录凭据：删除 Redis 访问 token 与数据库中的 refresh token
+        // 封禁即注销该用户的登录凭据：删除全部设备的 Redis 访问 token 与数据库中的 refresh token
         await redisClient.del(`scr:token:${userIdStr}`);
+        await redisClient.del(`scr:token:${userIdStr}:mobile`);
         await pool.execute('DELETE FROM scr_sessions WHERE user_id = ?', [userId]);
 
         io.to(`user_${userId}`).emit('user-banned', {

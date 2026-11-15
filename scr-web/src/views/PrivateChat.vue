@@ -57,6 +57,8 @@
             :message-type="item.messageType"
             :status="item.status"
             :error="item.error"
+            :avatar-url="pendingAvatarUrl"
+            :nickname="pendingNickname"
             @retry="handlePendingRetry(item.clientMsgId)"
           />
         </template>
@@ -69,6 +71,13 @@
       <TypingIndicator :names="typingNames" peer />
       <div class="input-area">
         <QuotedMessagePreview v-if="inputStore.quotedMessage" :quoted-message="inputStore.quotedMessage" @close="inputStore.clearQuotedMessage()" />
+        <ImageStagingBar
+          v-if="stagedImages.length > 0"
+          :images="stagedImages"
+          @remove="removeStagedImage"
+          @retry="retryStagedImage"
+          @preview="previewStagedImage"
+        />
         <div class="input-container" id="privateInputContainer"
           @drop="handlePrivateDrop"
           @dragover="handlePrivateDragOver"
@@ -92,7 +101,8 @@
           </div>
         </div>
         <div class="input-buttons" id="privateInputButtons">
-          <button id="sendPrivateMessage" @click="handleSendPrivateMessage">发送</button>
+          <button id="sendPrivateMessage" :disabled="isRecording || isSendingStaged" @click="handleSendPrivateMessage">发送</button>
+          <VoiceRecorder ref="voiceRecorderRef" scope="private" :target-id="sessionStore.currentPrivateChatUserId" hide-mic @recording-change="onRecordingChange" />
           <button id="privateMoreButton" class="more-button" title="更多功能" @click="toggleMoreFunctions">
             <i class="fas fa-ellipsis" aria-hidden="true"></i> <span class="button-text">更多</span>
           </button>
@@ -116,6 +126,9 @@
         <button id="privateVideoUploadButton" title="上传视频" @click="handlePrivateVideoUploadClick">
           <i class="fas fa-video"></i> <span class="button-text">发送视频</span>
         </button>
+          <button id="privateSendVoiceButton" title="发送语音" @click="startVoiceRecording">
+            <i class="fas fa-microphone"></i> <span class="button-text">发送语音</span>
+          </button>
           <button id="privateSendGroupCardButton" title="发送群名片" @click="handleSendGroupCard">
             <i class="fas fa-address-card"></i> <span class="button-text">发送群名片</span>
           </button>
@@ -201,6 +214,9 @@ import { useRoute } from "vue-router";
 import PrivateMessageItem from "@/components/MessageItem/PrivateMessageItem.vue";
 import PendingBubble from "@/components/MessageStatus/PendingBubble.vue";
 import TypingIndicator from "@/components/MessageStatus/TypingIndicator.vue";
+import ImageStagingBar from "@/components/ChatImageStaging.vue";
+import VoiceRecorder from "@/components/VoiceRecorder.vue";
+import toast from "@/utils/toast";
 import { useMessageStatusStore } from "@/stores/messageStatusStore";
 import { useTypingStore } from "@/stores/typingStore";
 import { notifyTyping, stopTyping, typingSetting } from "@/utils/chat/typing.js";
@@ -213,6 +229,7 @@ import { useUserStore } from "@/stores/userStore";
 import { useFriendStore } from "@/stores/friendStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useInputStore } from "@/stores/inputStore";
+import { useModalStore } from "@/stores/modalStore";
 import { useDraftStore } from "@/stores/draftStore";
 import { useGroupStore } from "@/stores/groupStore";
 import { useUnifiedStore } from "@/stores/unifiedStore";
@@ -222,7 +239,6 @@ import {
   initializeImageClickEvents,
   initializePrivateChatInterface,
   initializeScrollLoading,
-  uploadPrivateImage,
   uploadPrivateFile,
   uploadPrivateVideo,
   sendPrivateMessage,
@@ -230,6 +246,7 @@ import {
   showUserProfile,
   resetLoadingState
 } from "@/utils/chat";
+import { uploadChatFile, sendImageMessage } from "@/utils/chat/message.js";
 import { useMessageHighlight } from "@/composables/useMessageHighlight";
 import { useSearchNavigation } from "@/composables/useSearchNavigation";
 import { useMessageBrowse } from "@/composables/useMessageBrowse";
@@ -241,6 +258,7 @@ const userStore = useUserStore();
 const friendStore = useFriendStore();
 const sessionStore = useSessionStore();
 const inputStore = useInputStore();
+const modalStore = useModalStore();
 const messageStatusStore = useMessageStatusStore();
 const typingStore = useTypingStore();
 
@@ -254,6 +272,95 @@ const typingNames = computed(() => {
 
 function handlePendingRetry(clientMsgId) {
   resendMessage(clientMsgId);
+}
+
+// ---------------------------------------------------------------- 图片暂存与语音录制
+const stagedImages = ref([]);
+const isRecording = ref(false);
+const isSendingStaged = ref(false);
+const STAGED_IMAGE_LIMIT = 9;
+let stagedImageSeed = 0;
+
+const pendingAvatarUrl = computed(() => {
+  const user = baseStore.currentUser;
+  const url = user?.avatarUrl || user?.avatar_url || '';
+  if (!url || /\.svg/i.test(url)) return '';
+  return url.startsWith('http') ? url : `${baseStore.SERVER_URL}${url}`;
+});
+
+const pendingNickname = computed(() => baseStore.currentUser?.nickname || '');
+
+function onRecordingChange(value) {
+  isRecording.value = value;
+}
+
+function addStagedImages(files) {
+  for (const file of files) {
+    if (!file || !file.type || !file.type.startsWith('image/')) continue;
+    if (stagedImages.value.length >= STAGED_IMAGE_LIMIT) {
+      toast.warning('一次最多暂存 9 张图片', 2000);
+      break;
+    }
+    stagedImages.value.push({
+      id: ++stagedImageSeed,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      url: null,
+      status: 'pending',
+      progress: 0,
+      error: ''
+    });
+  }
+}
+
+function removeStagedImage(img) {
+  const idx = stagedImages.value.indexOf(img);
+  if (idx !== -1) stagedImages.value.splice(idx, 1);
+  if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+}
+
+function previewStagedImage(img) {
+  const url = img.url
+    ? (img.url.startsWith('http') ? img.url : `${baseStore.SERVER_URL}${img.url}`)
+    : img.previewUrl;
+  if (url) modalStore.openModal('imagePreview', url);
+}
+
+async function retryStagedImage(img) {
+  if (isSendingStaged.value) return;
+  img.status = 'pending';
+  img.error = '';
+  await sendStagedImages();
+}
+
+async function sendStagedImages() {
+  isSendingStaged.value = true;
+  try {
+    for (const img of stagedImages.value) {
+      if (img.status === 'sent' || img.status === 'error') continue;
+      img.status = 'uploading';
+      img.progress = 0;
+      try {
+        const data = await uploadChatFile(img.file, (p) => { img.progress = p; });
+        img.url = data.url;
+        img.status = 'sent';
+        sendImageMessage({ scope: 'private', targetId: sessionStore.currentPrivateChatUserId, url: data.url, filename: img.file.name });
+      } catch (e) {
+        img.status = 'error';
+        img.error = e?.message || '上传失败';
+      }
+    }
+    // 图片全部处理完（失败单张跳过并标红保留）后，再把输入框文字一起发出；文字为空则只发图
+    const text = privateMessageInputRef.value?.textContent?.trim();
+    if (text) {
+      sendPrivateMessage();
+      stopTyping('private', sessionStore.currentPrivateChatUserId);
+    }
+    stagedImages.value = stagedImages.value.filter((img) => img.status === 'error');
+  } finally {
+    isSendingStaged.value = false;
+    scrollToBottom();
+  }
 }
 const draftStore = useDraftStore();
 const { scrollAndHighlight } = useMessageHighlight();
@@ -341,6 +448,7 @@ function insertPrivateEmoji(emoji) {
   handlePrivateMessageInput();
 }
 const showMoreFunctions = ref(false);
+const voiceRecorderRef = ref(null);
 
 const displayCurrentUserName = computed(() => {
   const userId = sessionStore.currentPrivateChatUserId;
@@ -400,6 +508,12 @@ function toggleMoreFunctions() {
   showMoreFunctions.value = !showMoreFunctions.value;
 }
 
+// 「更多」面板的语音入口：收起面板并打开录音（录音/取消/发送逻辑在 VoiceRecorder 内不变）
+function startVoiceRecording() {
+  showMoreFunctions.value = false;
+  voiceRecorderRef.value?.start();
+}
+
 function handlePrivateMessageInput() {
   if (privateMessageInputRef.value) {
     const input = privateMessageInputRef.value;
@@ -456,6 +570,11 @@ function handlePrivateMessageInputKeydown(e) {
 }
 
 function handleSendPrivateMessage() {
+  if (isRecording.value || isSendingStaged.value) return;
+  if (stagedImages.value.length > 0) {
+    sendStagedImages();
+    return;
+  }
   sendPrivateMessage();
   stopTyping('private', sessionStore.currentPrivateChatUserId);
   scrollToBottom();
@@ -517,7 +636,7 @@ function handlePrivatePaste(e) {
       e.preventDefault();
       const file = item.getAsFile();
       if (file) {
-        uploadPrivateImage(file);
+        addStagedImages([file]);
       }
       hasImageOrFile = true;
       break;
@@ -571,7 +690,7 @@ function handlePrivateDrop(e) {
   if (files && files.length > 0) {
     for (const file of files) {
       if (file.type.startsWith('image/')) {
-        uploadPrivateImage(file);
+        addStagedImages([file]);
       } else {
         uploadPrivateFile(file);
       }
@@ -586,7 +705,7 @@ function handlePrivateDrop(e) {
         const file = item.getAsFile();
         if (file) {
           if (file.type.startsWith('image/')) {
-            uploadPrivateImage(file);
+            addStagedImages([file]);
           } else {
             uploadPrivateFile(file);
           }
@@ -627,7 +746,7 @@ function handlePrivateFileUploadClick() {
 function handlePrivateImageUpload(e) {
   const file = e.target.files[0];
   if (file) {
-    uploadPrivateImage(file);
+    addStagedImages([file]);
   }
   showImageInput.value = false;
   if (privateImageInputRef.value) {

@@ -657,6 +657,13 @@ export function registerMessageHandlers(socket, io, { pool, checkRateLimit, vali
             fromUserId: numericUserId,
             friendId: numericFriendId
           });
+
+          // 多设备同步：阅读者自己的其他在线设备也要收到已读事件，
+          // 排除发送这条事件的那个 socket（它就是发出者本机）
+          await broadcastProducer.enqueue(`user_${numericUserId}`, SocketEvents.PRIVATE_MESSAGE_READ, {
+            fromUserId: numericUserId,
+            friendId: numericFriendId
+          }, socket.id);
         }
         
         // 检查对方是否在线
@@ -819,16 +826,21 @@ export function registerMessageHandlers(socket, io, { pool, checkRateLimit, vali
       } else if (type === 'private') {
         // 加载私信消息 - 完全复刻 private-chat-history 事件
         const numericFriendId = parseInt(friendId);
-        
-        // 验证对方是否是自己的好友
-        const [friendCheck] = await pool.query(
-          'SELECT id FROM scr_friends WHERE user_id = ? AND friend_id = ? AND status = 1',
-          [numericUserId, numericFriendId]
-        );
-        
-        if (friendCheck.length === 0) {
-          socket.emit(SocketEvents.ERROR, { message: '对方不是您的好友，无法查看聊天记录' });
-          return;
+
+        // 文件传输助手（自聊会话）：friendId === userId 时放行，不做好友校验
+        const isSelfChat = numericFriendId === numericUserId;
+
+        // 验证对方是否是自己的好友（自聊会话除外）
+        if (!isSelfChat) {
+          const [friendCheck] = await pool.query(
+            'SELECT id FROM scr_friends WHERE user_id = ? AND friend_id = ? AND status = 1',
+            [numericUserId, numericFriendId]
+          );
+
+          if (friendCheck.length === 0) {
+            socket.emit(SocketEvents.ERROR, { message: '对方不是您的好友，无法查看聊天记录' });
+            return;
+          }
         }
         
         let query = `

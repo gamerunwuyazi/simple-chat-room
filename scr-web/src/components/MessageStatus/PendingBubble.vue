@@ -1,6 +1,11 @@
 <template>
   <div :class="['message', 'own-message', 'pending-message', status === 'failed' ? 'is-failed' : 'is-sending']">
+    <div class="msg-avatar">
+      <img v-if="avatarIsImage" :src="avatarUrl" :alt="nickname" class="msg-avatar-img" @error="avatarLoadFailed = true" />
+      <span v-else class="msg-avatar-initials">{{ initials }}</span>
+    </div>
     <div class="msg-body pending-body">
+      <div v-if="nickname" class="msg-sender-name pending-nickname">{{ nickname }}</div>
       <div class="msg-bubble">
         <div class="msg-bubble-content pending-text">{{ preview }}</div>
       </div>
@@ -32,18 +37,34 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 
 const props = defineProps({
   content: { type: String, default: '' },
   messageType: { type: Number, default: 0 },
   status: { type: String, default: 'sending' },
-  error: { type: String, default: '' }
+  error: { type: String, default: '' },
+  avatarUrl: { type: String, default: '' },
+  nickname: { type: String, default: '' }
 });
 
 defineEmits(['retry']);
 
+const avatarLoadFailed = ref(false);
+
+const avatarIsImage = computed(() => Boolean(props.avatarUrl) && !avatarLoadFailed.value);
+
+const initials = computed(() => (props.nickname ? props.nickname.charAt(0).toUpperCase() : '我'));
+
+const TYPE_LABELS = {
+  1: '[图片]',
+  2: '[文件]',
+  6: '[视频]',
+  7: '[语音]'
+};
+
 function extractText(raw) {
+  if (TYPE_LABELS[props.messageType]) return TYPE_LABELS[props.messageType];
   if (!raw) return '';
   if (props.messageType === 4) {
     try {
@@ -71,6 +92,10 @@ const preview = computed(() => {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
+}
+
+.pending-nickname {
+  cursor: default;
 }
 
 .pending-text {

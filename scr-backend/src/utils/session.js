@@ -8,17 +8,38 @@ export function setSocketIO(socketIo) {
   io = socketIo;
 }
 
-export async function setUserSession(userId, session, expires, refreshExpires) {
-  const tokenKey = `scr:token:${userId}`;
+// 规范化设备类型：仅允许 mobile / desktop，其余一律按 desktop 处理（向后兼容）
+export function normalizeDeviceType(deviceType) {
+  return deviceType === 'mobile' ? 'mobile' : 'desktop';
+}
+
+// 设备级访问令牌键：desktop 沿用旧键 scr:token:<uid>（兼容存量登录），
+// mobile 用独立键 scr:token:<uid>:mobile，两类设备互不覆盖、互不顶号
+export function tokenKeyFor(userId, deviceType) {
+  const uid = parseInt(userId);
+  return normalizeDeviceType(deviceType) === 'mobile'
+    ? `scr:token:${uid}:mobile`
+    : `scr:token:${uid}`;
+}
+
+// 用户所有设备类型的访问令牌键（校验/注销时用）
+export function allTokenKeysFor(userId) {
+  const uid = parseInt(userId);
+  return [`scr:token:${uid}`, `scr:token:${uid}:mobile`];
+}
+
+export async function setUserSession(userId, session, expires, refreshExpires, deviceType = 'desktop') {
+  const tokenKey = tokenKeyFor(userId, deviceType);
 
   await redisClient.set(tokenKey, session.token);
   await redisClient.expire(tokenKey, Math.ceil((expires - Date.now()) / 1000));
 }
 
 export async function getUserSession(userId) {
-  const tokenKey = `scr:token:${userId}`;
-
-  const token = await redisClient.get(tokenKey);
+  const [desktopToken, mobileToken] = await redisClient.multi()
+    .get(`scr:token:${userId}`)
+    .get(`scr:token:${userId}:mobile`)
+    .exec();
 
   const [rows] = await pool.execute(
     'SELECT refresh_token, refresh_expires FROM scr_sessions WHERE user_id = ?',
@@ -26,11 +47,11 @@ export async function getUserSession(userId) {
   );
   const refreshToken = rows.length > 0 ? rows[0].refresh_token : null;
 
-  if (!token && !refreshToken) {
+  if (!desktopToken && !mobileToken && !refreshToken) {
     return null;
   }
 
-  return { token, refreshToken };
+  return { token: desktopToken || mobileToken, refreshToken };
 }
 
 // 仅读取 Redis 中的访问令牌（无 DB 查询），供 socket 每包鉴权使用，
@@ -40,42 +61,74 @@ export async function getUserToken(userId) {
   return token || null;
 }
 
-export async function saveSessionToDatabase(userId, refreshToken, refreshExpires) {
+export async function saveSessionToDatabase(userId, refreshToken, refreshExpires, deviceType = 'desktop') {
   await pool.execute(
-    `INSERT INTO scr_sessions (user_id, refresh_token, refresh_expires, last_active, created_at)
-     VALUES (?, ?, ?, NOW(), NOW())
+    `INSERT INTO scr_sessions (user_id, device_type, refresh_token, refresh_expires, last_active, created_at)
+     VALUES (?, ?, ?, ?, NOW(), NOW())
      ON DUPLICATE KEY UPDATE
        refresh_token = VALUES(refresh_token),
        refresh_expires = VALUES(refresh_expires),
        last_active = VALUES(last_active)`,
-    [userId, refreshToken, new Date(refreshExpires)]
+    [userId, normalizeDeviceType(deviceType), refreshToken, new Date(refreshExpires)]
   );
 }
 
-export async function createUserSession(userId) {
+// 同类型设备顶号：只通知并断开同 deviceType 的旧 socket，
+// 其他设备类型（mobile/desktop 互异）的连接保持不动
+async function kickSameDeviceSockets(userId, deviceType, message) {
+  if (!io) return;
+  const uid = String(parseInt(userId));
+  try {
+    const users = await redisClient.hGetAll('scr:online_users');
+    for (const socketId in users) {
+      try {
+        const userData = JSON.parse(users[socketId]);
+        if (!userData || String(userData.id) !== uid) continue;
+        if (normalizeDeviceType(userData.deviceType) !== deviceType) continue;
+
+        // 先通知再踢；io.in(socketId) 走 Redis 适配器，跨进程生效
+        io.in(socketId).emit('account-logged-in-elsewhere', message);
+        io.in(socketId).disconnectSockets(true);
+      } catch (parseErr) {
+        // 单条脏数据不影响其他 socket
+      }
+    }
+  } catch (err) {
+    console.error('按设备类型踢下线失败:', err.message);
+  }
+}
+
+export async function createUserSession(userId, deviceType = 'desktop') {
+  const device = normalizeDeviceType(deviceType);
   const token = generateSessionToken();
   const refreshToken = generateSessionToken();
 
   const expires = Date.now() + (sessionConfig.expireMinutes * 60 * 1000);
   const refreshExpires = Date.now() + (sessionConfig.refreshExpireDays * 24 * 60 * 60 * 1000);
 
-  const session = { token, refreshToken };
+  const session = { token, refreshToken, deviceType: device };
 
-  if (io) {
-    const existingSession = await getUserSession(parseInt(userId));
-    if (existingSession) {
-      io.to(`user_${userId}`).emit('account-logged-in-elsewhere', {
+  // 同类型设备顶号：检查该设备类型是否已有会话，有则只踢同类型旧连接
+  const deviceTokenKey = tokenKeyFor(userId, device);
+  const existingToken = await redisClient.get(deviceTokenKey);
+
+  if (existingToken || io) {
+    const [rows] = await pool.execute(
+      'SELECT id FROM scr_sessions WHERE user_id = ? AND device_type = ?',
+      [parseInt(userId), device]
+    );
+    if (existingToken || rows.length > 0) {
+      await kickSameDeviceSockets(userId, device, {
         message: '您的账号在其他设备上登录，请重新登录',
         timestamp: new Date().toISOString()
       });
-      io.to(`user_${userId}`).disconnectSockets(true);
     }
   }
 
-  await setUserSession(parseInt(userId), session, expires, refreshExpires);
-  await saveSessionToDatabase(parseInt(userId), refreshToken, refreshExpires);
+  await setUserSession(parseInt(userId), session, expires, refreshExpires, device);
+  await saveSessionToDatabase(parseInt(userId), refreshToken, refreshExpires, device);
 
-  return { token, refreshToken, expiresIn: 20 * 60 };
+  return { token, refreshToken, expiresIn: 20 * 60, deviceType: device };
 }
 
 export async function updateOnlineUserByUserId(userId, updates) {

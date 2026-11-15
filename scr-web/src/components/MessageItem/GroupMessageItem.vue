@@ -35,27 +35,17 @@
           @click="handleImageClick(fullImageUrl)"
         >
       </div>
-      <div v-else-if="isVideoFile" class="video-container" style="width: 300px; max-width: 400px;">
-        <video 
-          :src="fullFileUrl" 
-          controls 
-          style="width: 100%;"
-          preload="metadata"
-        >
-          您的浏览器不支持视频播放
-        </video>
-        <div class="message-filename">{{ displayFilename }}</div>
+      <div v-else-if="videoPayload" class="feature-message-container">
+        <MediaBubble mode="video" :src="fullMediaUrl(videoPayload.url)" :duration="Number(videoPayload.duration) || 0" />
       </div>
-      <div v-else-if="isAudioFile" class="audio-container" style="width: 300px; max-width: 400px;">
-        <audio 
-          :src="fullFileUrl" 
-          controls 
-          style="width: 100%;"
-          preload="metadata"
-        >
-          您的浏览器不支持音频播放
-        </audio>
-        <div class="message-filename">{{ displayFilename }}</div>
+      <div v-else-if="audioPayload" class="feature-message-container">
+        <MediaBubble mode="audio" :src="fullMediaUrl(audioPayload.url)" :duration="Number(audioPayload.duration) || 0" :waveform="audioPayload.waveform" />
+      </div>
+      <div v-else-if="isVideoFile" class="feature-message-container">
+        <MediaBubble mode="video" :src="fullFileUrl" :duration="0" />
+      </div>
+      <div v-else-if="isAudioFile" class="feature-message-container">
+        <MediaBubble mode="audio" :src="fullFileUrl" :duration="0" />
       </div>
       <div v-else-if="fileUrl" class="file-link-container">
         <a 
@@ -124,6 +114,7 @@ import { marked } from 'marked';
 import { computed, ref, onMounted } from 'vue';
 
 import QuotedMessage from './QuotedMessage.vue';
+import MediaBubble from '@/components/MediaBubble.vue';
 import RoleBadge from './RoleBadge.vue';
 import ChainMessage from '@/components/GroupFeature/ChainMessage.vue';
 import VoteMessage from '@/components/GroupFeature/VoteMessage.vue';
@@ -309,6 +300,8 @@ const messageData = computed(() => {
   let quotedMessageData = null;
   let chainPayload = null;
   let votePayload = null;
+  let videoPayload = null;
+  let audioPayload = null;
   let width = props.message.width;
   let height = props.message.height;
   let systemMessage = null;
@@ -400,6 +393,30 @@ const messageData = computed(() => {
             textContent = quotedData.text || quotedData.content || '';
           }
         } catch (error) {}
+        break;
+      case 6:
+        // 视频：content 为 { url, filename?, duration? }
+        try {
+          const videoData = JSON.parse(props.message.content);
+          if (videoData && videoData.url) {
+            videoPayload = videoData;
+            textContent = '';
+          }
+        } catch (error) {
+          console.error('解析视频消息JSON失败:', error);
+        }
+        break;
+      case 7:
+        // 音频/语音：content 为 { url, filename, duration, waveform? }（契约第 1 节）
+        try {
+          const audioData = JSON.parse(props.message.content);
+          if (audioData && audioData.url) {
+            audioPayload = audioData;
+            textContent = '';
+          }
+        } catch (error) {
+          console.error('解析音频消息JSON失败:', error);
+        }
         break;
       case 8:
       case 9:
@@ -505,7 +522,7 @@ const messageData = computed(() => {
     }  // end else (非撤回消息的switch)
   }
 
-  return { imageUrl, fileUrl, filename, textContent, groupCardData, quotedMessageData, chainPayload, votePayload, width, height, systemMessage };
+  return { imageUrl, fileUrl, filename, textContent, groupCardData, quotedMessageData, chainPayload, votePayload, videoPayload, audioPayload, width, height, systemMessage };
 });
 
 const systemMessage = computed(() => messageData.value.systemMessage);
@@ -538,19 +555,30 @@ const groupCardData = computed(() => messageData.value.groupCardData);
 const quotedMessageData = computed(() => messageData.value.quotedMessageData);
 const chainPayload = computed(() => messageData.value.chainPayload);
 const votePayload = computed(() => messageData.value.votePayload);
+const videoPayload = computed(() => messageData.value.videoPayload);
+const audioPayload = computed(() => messageData.value.audioPayload);
+
+function fullMediaUrl(url) {
+  if (!url) return '';
+  return url.startsWith('http') ? url : `${baseStore.SERVER_URL}${url}`;
+}
 const imageWidth = computed(() => messageData.value.width);
 const imageHeight = computed(() => messageData.value.height);
 
+// 音视频文件一律走 MediaBubble 容器（旧消息无原生控件）：
+// ogg 视为音频（旧录音），voice_ 前缀的 webm 是旧语音录音
 const isAudioFile = computed(() => {
   if (!filename.value) return false;
-  const ext = filename.value.split('.').pop().toLowerCase();
-  return ['mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a', 'wma'].includes(ext);
+  const name = filename.value.toLowerCase();
+  if (/^voice_.+\.webm$/.test(name)) return true;
+  const ext = name.split('.').pop();
+  return ['mp3', 'wav', 'ogg', 'oga', 'opus', 'flac', 'aac', 'm4a', 'wma'].includes(ext);
 });
 
 const isVideoFile = computed(() => {
-  if (!filename.value) return false;
-  const ext = filename.value.split('.').pop().toLowerCase();
-  return ['mp4', 'webm', 'ogg', 'avi', 'mov', 'mkv', 'flv', 'wmv', 'm4v'].includes(ext);
+  if (!filename.value || isAudioFile.value) return false;
+  const ext = filename.value.toLowerCase().split('.').pop();
+  return ['mp4', 'webm', 'avi', 'mov', 'mkv', 'flv', 'wmv', 'm4v'].includes(ext);
 });
 
 const quotedMessageParsedContent = computed(() => {

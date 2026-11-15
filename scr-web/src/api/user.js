@@ -3,6 +3,17 @@ import axios from 'axios';
 import { SERVER_URL } from '@/utils/chat/config.js';
 
 /**
+ * 设备类型：UA 含移动端特征记为 mobile，其余 desktop（多设备并存：同类型顶号、异类型并存）
+ */
+function detectDeviceType() {
+ try {
+  return /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) ? 'mobile' : 'desktop';
+ } catch (e) {
+  return 'desktop';
+ }
+}
+
+/**
  * 获取当前用户信息
  */
 export function getSelfInfo() {
@@ -15,7 +26,8 @@ export function getSelfInfo() {
 export function refreshToken(userId, refreshTokenValue) {
  return axios.post(`${SERVER_URL}/api/refresh-token`, {
   userId: parseInt(userId),
-  refreshToken: refreshTokenValue
+  refreshToken: refreshTokenValue,
+  deviceType: detectDeviceType()
  });
 }
 
@@ -65,14 +77,14 @@ export function register(data, token) {
  * 登录
  */
 export function login(account, password, sessionId, nonce) {
- return axios.post(`${SERVER_URL}/api/login`, { username: account, password, sessionId, nonce });
+ return axios.post(`${SERVER_URL}/api/login`, { username: account, password, sessionId, nonce, deviceType: detectDeviceType() });
 }
 
 /**
  * 使用自动登录 Token 登录（直接使用 axios）
  */
 export function autoLogin(account, password, autoLoginToken) {
- return axios.post(`${SERVER_URL}/api/login`, { username: account, password, autoLoginToken });
+ return axios.post(`${SERVER_URL}/api/login`, { username: account, password, autoLoginToken, deviceType: detectDeviceType() });
 }
 
 /**

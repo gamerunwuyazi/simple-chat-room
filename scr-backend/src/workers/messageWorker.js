@@ -439,7 +439,8 @@ async function runGetOfflineMessages({ userId, publicAndGroupMinId, privateMinId
 
   const privateLimit = offlineLimits.private;
   // 原查询用 (A OR B) 大范围条件 + 相关 EXISTS 子查询，无法走 sender/receiver 组合索引；
-  // 改为两条 UNION ALL（发送侧 / 接收侧），各自命中 (sender_id,receiver_id) 与 (receiver_id,sender_id) 索引，外层统一排序分页。
+  // 改为 UNION ALL（发送侧 / 接收侧 / 自聊侧），各自命中 (sender_id,receiver_id) 与
+  // (receiver_id,sender_id) 索引，外层统一排序分页。自聊侧是文件传输助手会话（sender=receiver=自己）。
   const [privateMessages] = await db.query(`
     SELECT * FROM (
       SELECT
@@ -487,10 +488,28 @@ async function runGetOfflineMessages({ userId, publicAndGroupMinId, privateMinId
         )
         AND p.timestamp >= ?
         AND p.id > ?
+      UNION ALL
+      SELECT
+        p.id,
+        p.sender_id as senderId,
+        p.receiver_id as receiverId,
+        p.content,
+        p.at_userid as atUserid,
+        p.message_type as messageType,
+        p.is_read as isRead,
+        p.timestamp,
+        'private' as type,
+        u.nickname,
+        u.avatar_url as avatarUrl
+      FROM scr_private_messages p
+      JOIN scr_users u ON p.sender_id = u.id
+      WHERE p.sender_id = ? AND p.receiver_id = ?
+        AND p.timestamp >= ?
+        AND p.id > ?
     ) t
     ORDER BY t.timestamp DESC, t.id DESC
     LIMIT ?
-  `, [userId, userId, userId, threeMonthsAgo, privateMinId, userId, userId, userId, threeMonthsAgo, privateMinId, privateLimit]);
+  `, [userId, userId, userId, threeMonthsAgo, privateMinId, userId, userId, userId, threeMonthsAgo, privateMinId, userId, userId, threeMonthsAgo, privateMinId, privateLimit]);
 
   const processRecallMessage = (msg) => {
     if (msg.messageType === 101) {

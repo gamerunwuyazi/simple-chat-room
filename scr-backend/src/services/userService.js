@@ -145,8 +145,10 @@ export async function register(req, res) {
 
 export async function login(req, res) {
   try {
-    const { username, password, sessionId, nonce, autoLoginToken } = req.body;
+    const { username, password, sessionId, nonce, autoLoginToken, deviceType } = req.body;
     const clientIP = getClientIP(req);
+    // 多设备：可选 deviceType（mobile/desktop，默认 desktop），同类型顶号、异类型并存
+    const normalizedDeviceType = deviceType === 'mobile' ? 'mobile' : 'desktop';
 
     // 账号密码登录或自动登录 token 登录
     if (username !== undefined && (password !== undefined || autoLoginToken)) {
@@ -248,10 +250,10 @@ export async function login(req, res) {
 
       // 并行：创建会话 + 记录登录日志（互不依赖）
       const [session] = await Promise.all([
-        createUserSession(user.id),
+        createUserSession(user.id, normalizedDeviceType),
         logIPAction(user.id, clientIP, 'login')
       ]);
-      console.log(`用户登录,id:${user.id},IP:${clientIP}`);
+      console.log(`用户登录,id:${user.id},IP:${clientIP},device:${normalizedDeviceType}`);
 
       res.json({
         status: 'success',
@@ -277,15 +279,19 @@ export async function login(req, res) {
 
 export async function refreshToken(req, res) {
   try {
-    const { userId, refreshToken } = req.body;
+    const { userId, refreshToken, deviceType } = req.body;
 
     if (!userId || !refreshToken) {
       return res.status(400).json({ status: 'error', message: '缺少必要参数' });
     }
 
+    // 多设备：按 (user_id, device_type) 定位会话行；未带 deviceType 的旧客户端按 desktop 处理
+    const normalizedDeviceType = deviceType === 'mobile' ? 'mobile' : 'desktop';
+    const uid = parseInt(userId);
+
     const [rows] = await pool.execute(
-      'SELECT refresh_token, refresh_expires FROM scr_sessions WHERE user_id = ?',
-      [parseInt(userId)]
+      'SELECT refresh_token, refresh_expires FROM scr_sessions WHERE user_id = ? AND device_type = ?',
+      [uid, normalizedDeviceType]
     );
 
     if (rows.length === 0) {
@@ -313,7 +319,10 @@ export async function refreshToken(req, res) {
     }
 
     if (new Date(session.refresh_expires) <= new Date()) {
-      await pool.execute('DELETE FROM scr_sessions WHERE user_id = ?', [parseInt(userId)]);
+      await pool.execute(
+        'DELETE FROM scr_sessions WHERE user_id = ? AND device_type = ?',
+        [uid, normalizedDeviceType]
+      );
       return res.status(401).json({ status: 'error', message: '会话已过期，请重新登录' });
     }
 
@@ -325,11 +334,14 @@ export async function refreshToken(req, res) {
     const newRefreshToken = generateSessionToken();
     const newExpires = Date.now() + (sessionConfig.expireMinutes * 60 * 1000);
     const newRefreshExpires = Date.now() + (sessionConfig.refreshExpireDays * 24 * 60 * 60 * 1000);
-    const tokenKey = `scr:token:${parseInt(userId)}`;
-    
+    // 设备级令牌键：desktop 沿用 scr:token:<uid>，mobile 用 scr:token:<uid>:mobile
+    const tokenKey = normalizedDeviceType === 'mobile'
+      ? `scr:token:${uid}:mobile`
+      : `scr:token:${uid}`;
+
     await pool.execute(
-      'UPDATE scr_sessions SET refresh_token = ?, refresh_expires = ?, last_active = NOW() WHERE user_id = ?',
-      [newRefreshToken, new Date(newRefreshExpires), parseInt(userId)]
+      'UPDATE scr_sessions SET refresh_token = ?, refresh_expires = ?, last_active = NOW() WHERE user_id = ? AND device_type = ?',
+      [newRefreshToken, new Date(newRefreshExpires), uid, normalizedDeviceType]
     );
     await redisClient.set(tokenKey, newToken);
     await redisClient.expire(tokenKey, Math.ceil((newExpires - Date.now()) / 1000));
@@ -338,7 +350,8 @@ export async function refreshToken(req, res) {
       status: 'success',
       message: 'Token 刷新成功',
       token: newToken,
-      refreshToken: newRefreshToken
+      refreshToken: newRefreshToken,
+      deviceType: normalizedDeviceType
     });
   } catch (err) {
     console.error('刷新 Token 失败:', err.message);
@@ -655,8 +668,26 @@ export async function getSelfInfo(req, res) {
 
     const user = users[0];
 
+    // 当前设备会话列表（多设备）：device_type + last_active，字段向后兼容（仅新增）
+    let sessions = [];
+    try {
+      const [sessionRows] = await pool.execute(
+        'SELECT device_type, last_active, created_at FROM scr_sessions WHERE user_id = ? ORDER BY device_type ASC',
+        [userId]
+      );
+      sessions = sessionRows.map((row) => ({
+        deviceType: row.device_type === 'mobile' ? 'mobile' : 'desktop',
+        lastActive: row.last_active,
+        createdAt: row.created_at
+      }));
+    } catch (sessionErr) {
+      // 存量库未迁移（无 device_type 列）时不阻塞自检接口
+      console.warn('查询设备会话列表失败:', sessionErr.message);
+    }
+
     res.json({
       status: 'success',
+      sessions,
       user: {
         id: user.id,
         username: user.username,

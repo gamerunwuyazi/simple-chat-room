@@ -283,7 +283,8 @@ export async function getGroupChains(req, res) {
     }
 
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const [chains] = await pool.execute(
+    // LIMIT/OFFSET 不能走预编译协议占位符（mysqld_stmt_execute 报 Incorrect arguments），limit 已 parseInt 白名单化，用文本协议
+    const [chains] = await pool.query(
       `SELECT c.id, c.group_id, c.creator_id, c.title, c.content, c.created_at, c.closed_at,
               u.nickname AS creator_nickname
          FROM scr_group_chains c
@@ -693,7 +694,7 @@ export async function getGroupVotes(req, res) {
     // 无 groupId 路径（GET /api/votes）= 公共聊天室投票列表（登录即可）
     if (req.params.groupId === undefined) {
       const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-      const [rows] = await pool.execute(
+      const [rows] = await pool.query(
         `${VOTE_SELECT} WHERE v.group_id IS NULL ORDER BY v.id DESC LIMIT ?`,
         [limit]
       );
@@ -707,7 +708,7 @@ export async function getGroupVotes(req, res) {
     }
 
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
-    const [rows] = await pool.execute(
+    const [rows] = await pool.query(
       `${VOTE_SELECT} WHERE v.group_id = ? ORDER BY v.id DESC LIMIT ?`,
       [groupId, limit]
     );
@@ -1363,8 +1364,8 @@ export async function searchGroupMessages(req, res) {
 
     // SQL 只做粗筛（LIKE），真正的匹配在下面按「可渲染文本」精筛。
     // 群名片（type=3）的群名存在 JSON 内部，同样靠精筛命中。
-    const like = `%${escapeLike(keyword)}%`;
-    const [rows] = await pool.execute(
+    const like = `%\${escapeLike(keyword)}%`;
+    const [rows] = await pool.query(
       `SELECT m.id, m.user_id, m.content, m.message_type, m.timestamp,
               u.nickname, u.avatar_url
          FROM scr_messages m

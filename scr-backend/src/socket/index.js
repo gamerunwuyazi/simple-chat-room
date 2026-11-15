@@ -316,23 +316,27 @@ export function setupSocketIO(server, { pool, redisClient, isIPBanned, getUserSe
       if (user) {
         await onlineUserManager.removeOnlineUser(socket.id);
         await authUserManager.removeAuthenticatedUser(user.id, socket);
-        
-        // 更新用户最后在线时间
-        try {
-          await pool.execute(
-            'UPDATE scr_users SET last_online = NOW() WHERE id = ?',
-            [user.id]
-          );
-        } catch (err) {
-          console.error('更新用户最后上线时间失败:', err.message);
+
+        // 多设备：仅当该用户没有任何其他在线设备时，才更新最后在线时间并广播下线
+        const remainingOnline = (await onlineUserManager.getAllOnlineUsers())
+          .some((u) => String(u.id) === String(user.id));
+        if (!remainingOnline) {
+          try {
+            await pool.execute(
+              'UPDATE scr_users SET last_online = NOW() WHERE id = ?',
+              [user.id]
+            );
+          } catch (err) {
+            console.error('更新用户最后上线时间失败:', err.message);
+          }
+
+          // 集体广播该用户的下线事件（含用户信息），不再广播全量用户列表
+          broadcastProducer?.enqueue('authenticated_users', 'user-offline', {
+            id: user.id,
+            nickname: user.nickname,
+            avatarUrl: user.avatarUrl
+          });
         }
-        
-        // 集体广播该用户的下线事件（含用户信息），不再广播全量用户列表
-        broadcastProducer?.enqueue('authenticated_users', 'user-offline', {
-          id: user.id,
-          nickname: user.nickname,
-          avatarUrl: user.avatarUrl
-        });
       }
       
       // 发送事件并断开连接
@@ -368,11 +372,13 @@ export function setupSocketIO(server, { pool, redisClient, isIPBanned, getUserSe
       // 注意：这里只校验 Redis 中的访问令牌（与 HTTP 鉴权 getUserSession 行为一致），
       // 不再查询 scr_sessions 表——socket.use 中间件对同一 socket 是串行执行的，
       // 中间件里的 DB 查询在高并发下会因连接池排队而阻塞该 socket 的全部后续上行包。
+      // 多设备：desktop 用旧键，mobile 用 scr:token:<uid>:mobile，命中任一即有效
       let replies;
       try {
         replies = await redisClient.multi()
           .sIsMember('scr:authenticated_users', String(uid))
           .get(`scr:token:${uid}`)
+          .get(`scr:token:${uid}:mobile`)
           .exec();
       } catch (err) {
         console.error('❌ 中间件 Redis pipeline 失败:', err.message);
@@ -380,15 +386,16 @@ export function setupSocketIO(server, { pool, redisClient, isIPBanned, getUserSe
         throw new Error('会话校验失败', { cause: err });
       }
       const isAuth = replies?.[0];
-      const token = replies?.[1] ?? null;
+      const desktopToken = replies?.[1] ?? null;
+      const mobileToken = replies?.[2] ?? null;
 
       if (!isAuth) {
         await forceDisconnectUser(socket, 'session-expired', eventName, data);
         throw new Error('会话过期');
       }
 
-      // 校验 userId + sessionToken 与 Redis 中的访问令牌一致
-      if (token !== userData.sessionToken) {
+      // 校验 userId + sessionToken 与任一设备类型的访问令牌一致
+      if (desktopToken !== userData.sessionToken && mobileToken !== userData.sessionToken) {
         await forceDisconnectUser(socket, 'session-expired', eventName, data);
         throw new Error('会话无效');
       }
@@ -427,6 +434,7 @@ export function setupSocketIO(server, { pool, redisClient, isIPBanned, getUserSe
 
         if (user) {
           await redisClient.del(`scr:token:${user.id}`);
+          await redisClient.del(`scr:token:${user.id}:mobile`);
           try {
             await pool.execute('DELETE FROM scr_sessions WHERE user_id = ?', [user.id]);
           } catch (err) {

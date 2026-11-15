@@ -191,6 +191,23 @@ const friendRequestCount = computed(() => (
   Array.isArray(baseStore.receivedFriendRequests) ? baseStore.receivedFriendRequests.length : 0
 ));
 
+// 文件传输助手：置顶固定项，打开与自己的私聊（toUserId = 自己），显示名固定
+const isFileTransferActive = computed(() => {
+  const me = baseStore.currentUser;
+  if (!me || me.id == null) return false;
+  return !sessionStore.showFriendRequests
+    && !sessionStore.showBlackList
+    && String(sessionStore.currentPrivateChatUserId ?? '') === String(me.id);
+});
+
+// 点击"文件传输助手"：复用既有选会话逻辑打开与自己的私聊会话
+function handleFileTransferClick() {
+  hideContextMenu();
+  const me = baseStore.currentUser;
+  if (!me || me.id == null) return;
+  switchToPrivateChat(me.id, '文件传输助手', me.username || '', '');
+}
+
 // 点击置顶"新的朋友"：先保存当前私聊会话草稿，再取消选中好友，右侧面板切换到好友申请列表
 function handleNewFriendsClick() {
   hideContextMenu();
@@ -286,6 +303,19 @@ function handleSearchUserClick() {
                 </div>
             </div>
             <ul class="user-list" id="friendsList">
+                <!-- 文件传输助手：置顶固定项，发给自己（toUserId = 自己），不可删除 -->
+                <li class="friend-item new-friends-item file-transfer-item"
+                    :class="{ active: isFileTransferActive }"
+                    @click="handleFileTransferClick">
+                    <span class="user-avatar-wrapper">
+                        <span class="user-avatar file-transfer-avatar"><i class="fas fa-laptop"></i></span>
+                    </span>
+                    <div class="friend-info">
+                        <span class="friend-name">文件传输助手</span>
+                        <span class="friend-last-message">手机电脑互传文件</span>
+                    </div>
+                </li>
+
                 <!-- 新的朋友：置顶，不参与分页排序，始终显示（好友申请入口） -->
                 <li class="friend-item new-friends-item"
                     :class="{ active: sessionStore.showFriendRequests }"
@@ -511,6 +541,15 @@ body.dark-mode .deleted-item .friend-last-message {
 
 .user-list .new-friends-item.active {
   background-color: #e3f0fc;
+}
+
+/* 文件传输助手：绿色图标区分于普通会话，深色模式同步适配 */
+.user-list .file-transfer-item .user-avatar {
+  background-color: #22c55e;
+}
+
+body.dark-mode .user-list .file-transfer-item .user-avatar {
+  background-color: #16a34a;
 }
 
 /* 当前打开的会话：与消息页面（UnifiedSidebar）一致的深色高亮 */

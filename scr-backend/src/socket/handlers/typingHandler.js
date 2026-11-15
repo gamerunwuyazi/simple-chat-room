@@ -4,6 +4,7 @@
 //   用户级 scr_users.show_typing = 0  → 该用户不发送 typing（直接忽略其事件）
 //   群级   scr_groups.show_typing = 0 → 该群不广播 typing
 //   私聊只受用户级开关影响
+//   公共聊天室（scope=public）无群级开关，只受用户级开关影响
 //
 // 去重口径：键为 (scope, 目标, userId)，存在 Redis 里而不是进程内存，
 //   这样同一用户多端/多实例同时发 typing 只会在 1.2s 内发布一条。
@@ -48,7 +49,10 @@ export function registerTypingHandlers(socket, io, { typingHub }) {
     try {
       const data = payload || {};
       const userId = parseInt(data.userId, 10);
-      const scope = data.scope === 'private' ? 'private' : 'group';
+      // 三种 scope：private 私聊 / group 群聊 / public 主聊天室（公共聊天）
+      const scope = data.scope === 'private'
+        ? 'private'
+        : (data.scope === 'public' ? 'public' : 'group');
 
       if (isNaN(userId)) return;
 
@@ -68,6 +72,10 @@ export function registerTypingHandlers(socket, io, { typingHub }) {
 
         targetKey = String(groupId);
         channelTarget = { scope: 'group', groupId };
+      } else if (scope === 'public') {
+        // 主聊天室：全体登录用户一个房间，无群级开关，用户级闸门已在上方统一生效
+        targetKey = 'global';
+        channelTarget = { scope: 'public' };
       } else {
         const toUserId = parseInt(data.toUserId, 10);
         if (isNaN(toUserId) || toUserId === userId) return;

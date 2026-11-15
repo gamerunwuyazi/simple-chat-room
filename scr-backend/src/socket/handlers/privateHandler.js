@@ -68,64 +68,69 @@ export function registerPrivateHandlers(socket, io, { pool, checkRateLimit, vali
 
       const user = users[0];
 
-      // 验证对方是否是自己的好友，并检查是否已删除
-      const [friendCheck] = await pool.query(
-        'SELECT id, status FROM scr_friends WHERE user_id = ? AND friend_id = ?',
-        [parseInt(userId), parseInt(receiverId)]
-      );
+      // 文件传输助手（自聊会话）：receiverId === userId 时放行，跳过好友关系校验
+      const isSelfChat = parseInt(receiverId) === parseInt(userId);
 
-      if (friendCheck.length === 0) {
-        ack({
-          success: false,
-          error: {
-            code: 'NOT_FRIEND',
-            message: '对方不是您的好友，无法发送消息'
-          }
-        });
-        return;
-      }
+      // 验证对方是否是自己的好友，并检查是否已删除（自聊会话除外）
+      if (!isSelfChat) {
+        const [friendCheck] = await pool.query(
+          'SELECT id, status FROM scr_friends WHERE user_id = ? AND friend_id = ?',
+          [parseInt(userId), parseInt(receiverId)]
+        );
 
-      // 检查好友关系状态（允许进入检查流程的状态：好友列表显示或可拉取历史消息的状态）
-      const allowedStatuses = [0, 1, 4, 5, 6, 10, 11];
-      if (!allowedStatuses.includes(friendCheck[0].status)) {
-        ack({
-          success: false,
-          error: {
-            code: 'INVALID_FRIEND_STATUS',
-            message: '好友关系状态异常，无法发送消息'
-          }
-        });
-        return;
-      }
-
-      // 检查是否被拉黑、被删除、双向拉黑等禁止发送消息的状态
-      const blockedStatuses = [0, 5, 10, 11];
-      if (blockedStatuses.includes(friendCheck[0].status)) {
-        let blockMessage = '';
-        switch (friendCheck[0].status) {
-          case 5:
-            blockMessage = '你已被对方拉黑，无法发送消息';
-            break;
-          case 0:
-            blockMessage = '该好友关系已被删除，无法发送消息';
-            break;
-          case 10:
-            blockMessage = '你们已互相拉黑，无法发送消息';
-            break;
-          case 11:
-            blockMessage = '你们曾互相拉黑并删除，无法发送消息';
-            break;
-          default:
-            blockMessage = '无法发送消息';
+        if (friendCheck.length === 0) {
+          ack({
+            success: false,
+            error: {
+              code: 'NOT_FRIEND',
+              message: '对方不是您的好友，无法发送消息'
+            }
+          });
+          return;
         }
-        ack({
-          success: false,
-          error: {
-            code: 'FRIEND_BLOCKED_OR_DELETED',
-            message: blockMessage
+
+        // 检查好友关系状态（允许进入检查流程的状态：好友列表显示或可拉取历史消息的状态）
+        const allowedStatuses = [0, 1, 4, 5, 6, 10, 11];
+        if (!allowedStatuses.includes(friendCheck[0].status)) {
+          ack({
+            success: false,
+            error: {
+              code: 'INVALID_FRIEND_STATUS',
+              message: '好友关系状态异常，无法发送消息'
+            }
+          });
+          return;
+        }
+
+        // 检查是否被拉黑、被删除、双向拉黑等禁止发送消息的状态
+        const blockedStatuses = [0, 5, 10, 11];
+        if (blockedStatuses.includes(friendCheck[0].status)) {
+          let blockMessage = '';
+          switch (friendCheck[0].status) {
+            case 5:
+              blockMessage = '你已被对方拉黑，无法发送消息';
+              break;
+            case 0:
+              blockMessage = '该好友关系已被删除，无法发送消息';
+              break;
+            case 10:
+              blockMessage = '你们已互相拉黑，无法发送消息';
+              break;
+            case 11:
+              blockMessage = '你们曾互相拉黑并删除，无法发送消息';
+              break;
+            default:
+              blockMessage = '无法发送消息';
           }
-        });
-        return;
+          ack({
+            success: false,
+            error: {
+              code: 'FRIEND_BLOCKED_OR_DELETED',
+              message: blockMessage
+            }
+          });
+          return;
+        }
       }
 
       // 不进行严格转义，保持原始内容格式，让前端处理安全的解析和链接显示
@@ -238,18 +243,42 @@ export function registerPrivateHandlers(socket, io, { pool, checkRateLimit, vali
       // 过滤私信消息字段
       const newMessage = filterMessageFields(rawMessage, 'private');
 
+      // 回带 clientMsgId：发送者的其他设备靠它把回显与本地「发送中」气泡去重（与群聊同口径）
+      if (clientMsgId) {
+        newMessage.clientMsgId = String(clientMsgId).slice(0, 64);
+      }
+
       // 确认私信已发送，只给发送者发送确认事件（不再发送 private-message-received 给发送者）
       ack({ success: true, messageId: result.insertId, message: newMessage, duplicate: false });
 
       // 发送私信给接收者：走 Redis Streams 分片扇出（room=user_<id>），
       // 不在 socket.on 里直接 io.to(...).emit，保证多进程各自只投递本地连接。
+      // 多设备同步：发送者自己的其他在线设备也要收到这条私信（回显），
+      // 向发送者自己的房间 user_<senderId> 投递一份，仅排除发出消息的那个 socket
+      // （发送本机由上方 ack 回执，其他设备靠这份回显 + clientMsgId 去重）。
       if (broadcastProducer) {
         try {
-          await broadcastProducer.enqueue(
-            `user_${parseInt(receiverId)}`,
-            SocketEvents.PRIVATE_MESSAGE_RECEIVED,
-            newMessage
-          );
+          if (isSelfChat) {
+            // 自聊（文件传输助手）：接收房间与发送者房间是同一个，只投递一份
+            await broadcastProducer.enqueue(
+              `user_${parseInt(receiverId)}`,
+              SocketEvents.PRIVATE_MESSAGE_RECEIVED,
+              newMessage,
+              socket.id
+            );
+          } else {
+            await broadcastProducer.enqueue(
+              `user_${parseInt(receiverId)}`,
+              SocketEvents.PRIVATE_MESSAGE_RECEIVED,
+              newMessage
+            );
+            await broadcastProducer.enqueue(
+              `user_${parseInt(userId)}`,
+              SocketEvents.PRIVATE_MESSAGE_RECEIVED,
+              newMessage,
+              socket.id
+            );
+          }
         } catch (fanoutErr) {
           console.error('私信扇出失败:', fanoutErr.message);
         }
@@ -365,14 +394,31 @@ export function registerPrivateHandlers(socket, io, { pool, checkRateLimit, vali
       
       // 发送确认事件给发送者
       socket.emit(SocketEvents.PRIVATE_MESSAGE_SENT, { messageId: type101Message.id, message: type101Message });
-      
-      // 只给接收者发送消息接收事件（Redis Streams 分片扇出，不直接 io.to）
+
+      // 撤回(101)扇出：接收者房间收一份；发送者自己的其他设备也要收到
+      // （向发送者房间投递并排除发出本机，发送本机由上方确认事件覆盖）
       if (broadcastProducer) {
-        await broadcastProducer.enqueue(
-          `user_${message.receiver_id}`,
-          SocketEvents.PRIVATE_MESSAGE_RECEIVED,
-          type101Message
-        );
+        const isSelfChatRecall = parseInt(message.receiver_id) === numericUserId;
+        if (isSelfChatRecall) {
+          await broadcastProducer.enqueue(
+            `user_${message.receiver_id}`,
+            SocketEvents.PRIVATE_MESSAGE_RECEIVED,
+            type101Message,
+            socket.id
+          );
+        } else {
+          await broadcastProducer.enqueue(
+            `user_${message.receiver_id}`,
+            SocketEvents.PRIVATE_MESSAGE_RECEIVED,
+            type101Message
+          );
+          await broadcastProducer.enqueue(
+            `user_${numericUserId}`,
+            SocketEvents.PRIVATE_MESSAGE_RECEIVED,
+            type101Message,
+            socket.id
+          );
+        }
       }
       
     } catch (err) {

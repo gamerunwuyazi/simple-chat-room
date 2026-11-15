@@ -44,6 +44,8 @@ const activeMenuItem = computed(() => {
     return 'group-chat';
   } else if (path.startsWith('/chat/private')) {
     return 'private-chat';
+  } else if (path.startsWith('/chat/forum')) {
+    return 'forum';
   } else if (path.startsWith('/chat/favorites')) {
     return 'favorites';
   } else if (path.startsWith('/chat/settings')) {
@@ -99,6 +101,9 @@ const privateUnreadCount = computed(() => {
 const friendRequestUnreadCount = computed(() => {
   return Array.isArray(baseStore.receivedFriendRequests) ? baseStore.receivedFriendRequests.length : 0;
 });
+
+// 私聊图标角标 = 私信未读 + 好友申请数
+const privateBadgeCount = computed(() => privateUnreadCount.value + friendRequestUnreadCount.value);
 
 // 主聊天图标角标 = 主聊天室 + 群组 + 私信所有未读总和
 const totalUnreadCount = computed(() => {
@@ -165,6 +170,8 @@ async function handleMenuClick(section) {
     path = '/chat/group';
   } else if (section === 'private-chat') {
     path = '/chat/private';
+  } else if (section === 'forum') {
+    path = '/chat/forum';
   } else if (section === 'favorites') {
     path = '/chat/favorites';
   } else if (section === 'user-settings') {
@@ -221,18 +228,19 @@ function saveCurrentPanelDraft() {
     
     <div class="menu-section">
         <ul class="menu-list">
-            <li :class="['menu-item', { active: activeMenuItem === 'unified-chat' }]" data-section="unified-chat" @click="handleMenuClick('unified-chat')">
+            <li :class="['menu-item', { active: activeMenuItem === 'unified-chat', unread: totalUnreadCount > 0 }]" data-section="unified-chat" data-label="消息" @click="handleMenuClick('unified-chat')">
                 <div class="chat-avatar"><i class="fas fa-comments"></i></div>
+                <span v-if="totalUnreadCount > 0" class="unread-dot">{{ totalUnreadCount > 99 ? '99+' : totalUnreadCount }}</span>
                 <span class="menu-label">消息</span>
-                <div v-if="totalUnreadCount > 0" class="unread-count">{{ totalUnreadCount }}</div>
             </li>
         </ul>
     </div>
 
     <div class="menu-section">
         <ul class="menu-list">
-            <li :class="['menu-item', { active: activeMenuItem === 'group-chat' }]" data-section="group-chat" @click="handleMenuClick('group-chat')">
+            <li :class="['menu-item', { active: activeMenuItem === 'group-chat', unread: groupUnreadCount > 0 }]" data-section="group-chat" data-label="群聊" @click="handleMenuClick('group-chat')">
                 <div class="chat-avatar"><i class="fas fa-user-group"></i></div>
+                <span v-if="groupUnreadCount > 0" class="unread-dot">{{ groupUnreadCount > 99 ? '99+' : groupUnreadCount }}</span>
                 <span class="menu-label">群聊</span>
             </li>
         </ul>
@@ -240,17 +248,26 @@ function saveCurrentPanelDraft() {
 
     <div class="menu-section">
         <ul class="menu-list">
-            <li :class="['menu-item', { active: activeMenuItem === 'private-chat' }]" data-section="private-chat" @click="handleMenuClick('private-chat')">
+            <li :class="['menu-item', { active: activeMenuItem === 'private-chat', unread: privateBadgeCount > 0 }]" data-section="private-chat" data-label="私聊" @click="handleMenuClick('private-chat')">
                 <div class="chat-avatar"><i class="fas fa-user" style="font-size: 22px;"></i></div>
+                <span v-if="privateBadgeCount > 0" class="unread-dot">{{ privateBadgeCount > 99 ? '99+' : privateBadgeCount }}</span>
                 <span class="menu-label">私聊</span>
-                <div v-if="friendRequestUnreadCount > 0" class="unread-count">{{ friendRequestUnreadCount > 99 ? '99+' : friendRequestUnreadCount }}</div>
             </li>
         </ul>
     </div>
 
     <div class="menu-section">
         <ul class="menu-list">
-            <li :class="['menu-item', { active: activeMenuItem === 'favorites' }]" data-section="favorites" @click="handleMenuClick('favorites')">
+            <li :class="['menu-item', { active: activeMenuItem === 'forum' }]" data-section="forum" data-label="论坛" @click="handleMenuClick('forum')">
+                <div class="chat-avatar"><i class="fas fa-rectangle-list"></i></div>
+                <span class="menu-label">论坛</span>
+            </li>
+        </ul>
+    </div>
+
+    <div class="menu-section">
+        <ul class="menu-list">
+            <li :class="['menu-item', { active: activeMenuItem === 'favorites' }]" data-section="favorites" data-label="收藏" @click="handleMenuClick('favorites')">
                 <div class="chat-avatar"><i class="fas fa-box"></i></div>
                 <span class="menu-label">收藏</span>
             </li>
@@ -259,7 +276,7 @@ function saveCurrentPanelDraft() {
 
     <div class="menu-section">
         <ul class="menu-list">
-            <li :class="['menu-item', { active: activeMenuItem === 'user-settings' }]" data-section="user-settings" @click="handleMenuClick('user-settings')">
+            <li :class="['menu-item', { active: activeMenuItem === 'user-settings' }]" data-section="user-settings" data-label="设置" @click="handleMenuClick('user-settings')">
                 <div class="chat-avatar">
                     <i class="fas fa-gear"></i>
                 </div>
@@ -270,7 +287,7 @@ function saveCurrentPanelDraft() {
 
     <div class="menu-section" style="margin-top: auto; margin-bottom: 20px;">
         <ul class="menu-list">
-            <li class="menu-item" data-section="logout" @click="handleMenuClick('logout')">
+            <li class="menu-item" data-section="logout" data-label="退出登录" @click="handleMenuClick('logout')">
                 <div class="chat-avatar">
                     <i class="fas fa-power-off"></i>
                 </div>
@@ -282,68 +299,114 @@ function saveCurrentPanelDraft() {
 </template>
 
 <style scoped>
-/* 图标下方加行小字：菜单项改为纵向排列 */
+/* 侧栏整体收窄（覆盖 index.css 的 100px） */
+#sidebar {
+  width: 64px;
+  min-width: 64px;
+  max-width: 64px;
+}
+
+/* 菜单项改为正方形按钮：图标居中，文字改为 hover 浮出提示 */
 .menu-item {
-  flex-direction: column;
-  gap: 2px;
-  height: auto;
-  padding: 8px 0;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  margin: 6px auto;
+  gap: 0;
 }
 
 .menu-label {
-  font-size: 11px;
-  line-height: 1.2;
-  color: #64748b;
-  user-select: none;
+  display: none;
+}
+
+/* hover 浮出文字提示（替代原本常显的小字标签） */
+.menu-item::after {
+  content: attr(data-label);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  background: #1e293b;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 9px;
+  border-radius: 6px;
   white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  z-index: 3000;
 }
 
-.menu-item:hover .menu-label {
-  color: #1e293b;
+.menu-item:hover::after {
+  opacity: 1;
 }
 
-/* 深色模式：hover 下提示文字保持可读（默认灰、hover 提亮） */
-body.dark-mode .menu-label {
-  color: #8b949e;
-}
-
-body.dark-mode .menu-item:hover .menu-label {
+body.dark-mode .menu-item::after {
+  background: #30363d;
   color: #c9d1d9;
 }
 
-.menu-item.active .menu-label {
-  color: white;
-}
-
+/* 图标适配方形按钮：固定小方框居中 */
 .chat-avatar {
   position: relative;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .chat-avatar i {
-  font-size: 22px;
-  color: #475569;
-  transition: all 0.3s ease;
+  font-size: 20px;
+  line-height: 1;
 }
 
-.menu-item.active .chat-avatar i {
-  color: white;
+/* 未读红点：锚定菜单按钮（非图标，避免被 hover/active 的 scale(1.2) 放大）右上角，
+   尺寸进一步缩小，图标居中不被遮挡 */
+#sidebar .menu-item {
+  position: relative;
 }
 
-.menu-item:hover .chat-avatar i {
-  color: #1e293b;
+#sidebar .menu-item .chat-avatar {
+  width: 24px;
+  height: 24px;
 }
 
-.menu-item.active:hover .chat-avatar i {
-  color: white;
+#sidebar .menu-item .unread-dot {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  min-width: 10px;
+  height: 10px;
+  padding: 0 2px;
+  border-radius: 5px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 8px;
+  font-weight: 600;
+  line-height: 10px;
+  text-align: center;
+  border: 1px solid var(--fp-surface, #ffffff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+  z-index: 10;
+  box-sizing: content-box;
+}
+
+body.dark-mode #sidebar .menu-item .unread-dot {
+  border-color: var(--fp-surface, #161b22);
+}
+
+/* 旧版 ::after 红点与 .unread-count 兼容清理（隐藏） */
+.menu-item.unread .chat-avatar::after {
+  display: none;
 }
 
 .chat-avatar .unread-count {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  font-size: 10px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
+  display: none;
 }
 </style>

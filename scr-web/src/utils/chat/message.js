@@ -5,8 +5,131 @@ import {
   getChatSocket
 } from '@/stores/index.js';
 import { sendTracked } from './messageStatus.js';
+import { SERVER_URL } from './config.js';
 
 let _lastMessageSendTime = 0;
+
+/**
+ * 通用文件上传（不落消息）：走既有 /api/upload 接口并带 privateChat=true，
+ * 服务端只返回 url，不代发消息，供图片暂存/语音消息自行组包发送。
+ * @returns {Promise<{url:string, filename:string}>}
+ */
+export function uploadChatFile(file, { onProgress } = {}) {
+  return new Promise((resolve, reject) => {
+    const baseStore = useBaseStore();
+    const user = baseStore.currentUser;
+    const token = baseStore.currentSessionToken;
+    if (!user || !token) {
+      reject(new Error('尚未登录，无法上传'));
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('userId', user.id);
+    formData.append('privateChat', 'true');
+
+    const xhr = new XMLHttpRequest();
+    if (onProgress) {
+      xhr.upload.addEventListener('progress', (e) => {
+        if (e.lengthComputable) {
+          onProgress(Math.round((e.loaded / e.total) * 100));
+        }
+      });
+    }
+    xhr.addEventListener('load', () => {
+      if (xhr.status !== 200) {
+        reject(new Error(xhr.status === 413 ? '文件过大' : '上传失败'));
+        return;
+      }
+      try {
+        const data = JSON.parse(xhr.responseText);
+        if (data.status === 'success' && data.url) {
+          resolve(data);
+        } else {
+          reject(new Error(data.message || '上传失败'));
+        }
+      } catch (e) {
+        reject(new Error('上传失败，服务器响应异常'));
+      }
+    });
+    xhr.addEventListener('error', () => reject(new Error('网络连接失败，请检查网络后重试')));
+    xhr.addEventListener('abort', () => reject(new Error('上传已取消')));
+    xhr.open('POST', `${SERVER_URL}/api/upload`);
+    xhr.setRequestHeader('user-id', user.id);
+    xhr.setRequestHeader('session-token', token);
+    xhr.send(formData);
+  });
+}
+
+function resolveTargetId(targetId) {
+  return targetId === null || targetId === undefined ? null : String(targetId);
+}
+
+/**
+ * 发送图片消息（type 1）：先上传得到 url，再按 scope 组包走 sendTracked（带发送状态气泡）
+ */
+export function sendImageMessage({ scope, targetId, url, filename }) {
+  const baseStore = useBaseStore();
+  const currentUser = baseStore.currentUser;
+  const content = JSON.stringify({ url, filename: filename || '图片' });
+  const payload = scope === 'private'
+    ? {
+        userId: currentUser.id,
+        content,
+        receiverId: targetId,
+        sessionToken: baseStore.currentSessionToken,
+        messageType: 1
+      }
+    : {
+        userId: currentUser.id,
+        content,
+        groupId: targetId || null,
+        sessionToken: baseStore.currentSessionToken,
+        at_userid: [],
+        messageType: 1
+      };
+  return sendTracked({
+    scope: scope === 'private' ? 'private' : 'group',
+    targetId: resolveTargetId(targetId),
+    payload,
+    content: '[图片]',
+    messageType: 1
+  });
+}
+
+/**
+ * 发送语音消息（type 7，契约 §1 payload：url/filename/duration，waveform 可选）
+ */
+export function sendVoiceMessage({ scope, targetId, url, duration }) {
+  const baseStore = useBaseStore();
+  const currentUser = baseStore.currentUser;
+  const filename = String(url).split('/').pop() || 'voice.webm';
+  const content = JSON.stringify({ url, filename, duration });
+  const payload = scope === 'private'
+    ? {
+        userId: currentUser.id,
+        content,
+        receiverId: targetId,
+        sessionToken: baseStore.currentSessionToken,
+        messageType: 7
+      }
+    : {
+        userId: currentUser.id,
+        content,
+        groupId: targetId || null,
+        sessionToken: baseStore.currentSessionToken,
+        at_userid: [],
+        messageType: 7
+      };
+  return sendTracked({
+    scope: scope === 'private' ? 'private' : 'group',
+    targetId: resolveTargetId(targetId),
+    payload,
+    content: '[语音]',
+    messageType: 7
+  });
+}
 
 export function escapeHtml(text) {
   if (typeof text !== 'string') return text;
